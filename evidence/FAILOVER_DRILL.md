@@ -318,3 +318,83 @@ python golden/canonical_digest.py
 
 - 用户要求的第一阶段出口：P0 用例全部通过（Rust 26，含 CLI 5；SQLite 11；Python 12）；原有 64 Rust / 81 Python 基线不退（现为工作区 92 passed 与 Python 93 passed / 7 skipped）；影子差分 37 步零分叉；SQLite 套件纳入双平台 CI；CI 用当前 commit 新构建 binding。
 - 仍未执行：GitHub Actions 云端实跑尚未观察（本地等价命令均已通过）；外部见证存档、PostgreSQL 多实例、供应链签名仍属 R5 持续项。
+
+---
+
+## 5. P0 独立边界验收复审（2026-12-20，晚于 §4）
+
+独立对抗探针在 §4 全绿（92 Rust / 14 SQLite / 93 Python）之后仍复现 4 个契约缺口，故 §4.7 的「通过」仅代表原有套件通过，不代表独立边界验收通过。以下为本轮实际执行的复审结果（实际输出节选）。
+
+### 5.1 租户隔离与命名空间（P0.1）
+
+修复点：`EventStore` trait 与内存/SQLite 两后端全部改为 `(tenant, stream_id)` 键（SQLite `PRAGMA user_version` 1→2 迁移，旧表重建并保留原 tenant）；`AppendRequest.tenant` 非空且必须等于每条事件 `content.tenant`；拒绝审计 ID 改为 `audit-{tenant}-{command_id}`，SQLite `audit_records` 主键带 `tenant_id`。
+
+```
+cargo +stable-x86_64-pc-windows-gnu test -p agentrsi-conformance --test p0_tenant_isolation
+# 3 passed; 0 failed   (AR-TEN-01..03: 跨租户 Claim 拒绝、同 command_id 独立拒绝收据/审计、存储层拒绝外租户 append/read)
+
+cargo +stable-x86_64-pc-windows-gnu test --manifest-path crates/agentrsi-store-sqlite/Cargo.toml --test p0_tenant_isolation
+# 3 passed; 0 failed   (AR-TEN-04..06: SQLite 外租户 append VersionConflict{expected:1,actual:0}、同 command_id 独立拒绝审计、
+#                       legacy v1 schema 打开自动迁移到 user_version=2 且事件/审计保留)
+```
+
+`crates/agentrsi-conformance/tests/p0_tenant_isolation.rs` 与 `crates/agentrsi-store-sqlite/tests/p0_tenant_isolation.rs` 均由本轮先写测试确认失败（3 FAIL / 2 FAIL）后修复通过；迁移用例为本轮新增。
+
+### 5.2 CLI 聚合判定与真实 diff（P0.2）
+
+混合输入（5 条合法事件后追加坏 JSONL）：
+
+```
+$BIN audit verify --store /tmp/mixed_verify.jsonl --policy evidence/kernel_policy.json --mode hash_only
+{"stream_id":"","verified_range":[0,0],"event_count":0,"head_hash":"0000…","status":"unsupported","mode":"hash_only",
+ "first_divergence":{"error_code":"malformed_jsonl","explanation":"line could not be decoded as EventEnvelope"},
+ "evidence_gap":"malformed_jsonl_line",...}
+exit=1
+# stdout 中 "status":"pass" 出现次数: 0
+```
+
+`audit diff` 真实重放校验（交换前两条事件，末事件与 head 不变）：
+
+```
+$BIN audit diff --stream task:runbook-v2 --snapshot evidence/kernel_snapshot.json \
+  --policy evidence/kernel_policy.json --mode hash_only < /tmp/swapped.jsonl
+{"consistent":false,
+ "first_divergence":{"audit_error_code":"version","error_code":"stream_verification_failed",
+   "explanation":"L1 structure violation","event_id":"evt-1992f038d6cd-1","stream_version":1,
+   "expected_state":"v3","actual_state":"v1",...},
+ "replay_head":"9fcf4fb8…e6d3","snapshot_head":"9fcf4fb8…e6d3","stream":"task:runbook-v2",
+ "verification":{"audit_status":"fail","event_count":5,"mode":"hash_only","projection_consistent":false}}
+exit=1
+```
+
+正例（同一命令参数，原始流）：`{"consistent":true,"verification":{"audit_status":"pass","event_count":5,"mode":"hash_only","projection_consistent":true},...}`，`exit=0`。不带 `--policy/--mode` 的旧调用现按 full 模式要求策略与签名，返回 `consistent:false`、`first_divergence.evidence_gap=missing_policy`、`exit=1`（fail-closed）。中段篡改哈希（保持末哈希不变）同样失败，见 `cli_diff_really_verifies_order_chain_hash_and_semantics`。
+
+### 5.3 旧绑定拒绝与全量回归（P0.3）
+
+```
+PYTHONPATH=<binding> FIDES/.venv/Scripts/python.exe -m pytest -q \
+  tests/test_rust_kernel_binding.py tests/test_kernel_authority_cutover.py \
+  tests/test_kernel_adversarial.py tests/test_maat_governance.py \
+  tests/test_agents_task.py tests/test_canonicalization.py tests/test_merkle.py tests/test_crdt_proofs.py
+# 95 passed, 7 skipped in 3.90s
+```
+
+新增 Python 用例：`test_cross_tenant_streams_and_rejection_audits_are_isolated`（修复前 FAIL）、`test_stale_binding_without_contract_version_is_refused`（`KERNEL_CONTRACT_VERSION` 缺失/不匹配即 `RuntimeError: incompatible agentrsi_py binding`）。
+
+全量门禁复跑实际结果：
+
+| 门禁 | 实际结果 |
+|---|---|
+| `cargo test --workspace --all-targets` | **97 passed, 0 failed**（P0 套件 31：audit 9 + receipt 7 + parity 5 + tenant 3 + CLI 7） |
+| SQLite crate 全量 | **17 passed, 0 failed**（3 baseline + 4 contract + 7 atomicity + 3 tenant/migration） |
+| Python 8 文件套件（新构建 binding） | **95 passed, 7 skipped** |
+| `cargo fmt --all -- --check` + SQLite `fmt --check` | clean（`fmt --all` 后确认） |
+| `cargo clippy --workspace --all-targets -- -D warnings` + SQLite 同参数 | clean |
+| `golden/shadow_report.py` | `decision_divergences: 0`, `hash_divergences: 0`, `lifecycle_divergences: 0`, `zero_divergence: true`（5 decisions / 116 events / 7 scenarios / 37 steps） |
+| `golden/canonical_digest.py` | `9608943e7eddb252928af123bdaf6cc8b2102ca7c78e42fb96e22e2838b6c2`，与基线一致 |
+
+### 5.4 结论
+
+- 独立边界探针 4/4 已关闭：跨租户流隔离、跨租户拒绝审计 ID、CLI 混合输入提前打印 pass、`audit diff` 非真实校验。对应回归测试已固化在内存 / SQLite / CLI / Python 四层。
+- 区分记录：**原有测试通过** = §4（92 / 14 / 93）；**独立边界验收通过** = 本节（97 / 17 / 95）。两者不可互相替代。
+- 仍未进入 P1：可信快照来源与生产签名闭环（当前新提交 V2 事件仍 `signatures: []`，full 模式只能 `missing_evidence`）、审计覆盖与故障读取语义、PostgreSQL 多实例/外部见证/供应链签名。

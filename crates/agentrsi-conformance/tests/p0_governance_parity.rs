@@ -446,8 +446,14 @@ fn ar_gov_07_fold_failure_aborts_commit_before_store_transaction() {
     )
     .unwrap_err();
     assert!(matches!(error, RuntimeError::FoldFailed(_)), "{error:?}");
-    assert!(store.head(&stream).unwrap().is_none());
-    assert_eq!(store.stream_len(&stream), 0);
+    assert!(store
+        .head(&TenantId::from_verified("research"), &stream)
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        store.stream_len(&TenantId::from_verified("research"), &stream),
+        0
+    );
     assert!(store.audit_records().is_empty());
     assert!(store.outbox().is_empty());
     assert!(store

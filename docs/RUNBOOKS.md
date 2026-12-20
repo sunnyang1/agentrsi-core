@@ -23,8 +23,10 @@ $BIN audit verify --store evidence/kernel_stream_v2.jsonl --policy evidence/kern
 $BIN audit replay --stream task:runbook-v2 --policy evidence/kernel_policy.json --mode hash_only \
   < evidence/kernel_stream_v2.jsonl
 
-# 1.3 对比快照 head 与重放 head（不一致退出码 1，并输出 first_divergence=head_mismatch）
+# 1.3 对比快照：先完整重放校验（顺序/版本/前向链/哈希/独立语义折叠/策略/签名），
+#     再比较快照 head；任一违规退出码 1，输出 consistent:false + first_divergence
 $BIN audit diff --stream task:runbook-v2 --snapshot evidence/kernel_snapshot.json \
+  --policy evidence/kernel_policy.json --mode hash_only \
   < evidence/kernel_stream_v2.jsonl
 
 # 1.4 验证透明检查点：必须提供版本化 keyring，缺公钥/无见证/伪造签名均非零退出
@@ -40,16 +42,20 @@ PYTHONPATH=/c/ars/pyimport FIDES/.venv/Scripts/python.exe -c \
 
 预期：
 
-- 上述 1.1 / 1.2 / 1.3 返回 `status: pass`、`first_divergence: null`、`projection_summary.consistent: true`（显式 `mode: hash_only`）；
+- 上述 1.1 / 1.2 返回 `status: pass`、`first_divergence: null`、`projection_summary.consistent: true`（显式 `mode: hash_only`）；1.3 返回 `consistent: true`；
+- `audit verify` 先判定全部分组报告再输出：混合输入（若干合法行 + 任意非法行）退出码 1 且 stdout 不出现任何 `"status":"pass"`；
+- `audit diff` 若事件被重排、版本缺失、前向链断裂、哈希被篡改或语义折叠不一致，即使末事件哈希未变也退出 1，输出 `consistent: false` 与 `first_divergence.error_code = stream_verification_failed`；仅 head 不一致时为 `head_mismatch`；
+- 旧调用 `audit diff` 不带 `--policy` / `--mode` 时按默认 `full` 模式要求策略与签名，未签名流返回 `missing_evidence` 并退出 1（fail-closed），需显式传 `--policy ... --mode hash_only`；
 - 默认 full 模式对无签名流返回 `missing_evidence` 且退出码 1；缺 `--policy` 即使 hash_only 也返回 `missing_evidence`；
+- 租户隔离属存储契约：内存与 SQLite 均以 `(tenant, stream_id)` 为键、审计记录以 `(tenant, audit_id)` 命名空间隔离；他租户不能追加/读取/重放/折叠本租户流，两租户同 `command_id` 各自得到独立拒绝收据与审计；SQLite 旧库打开时自动从 `user_version=1` 迁移到 2（保留原有 tenant 与全部事件）；
 - 策略快照与事件 `policy_ref` 不一致时返回 `fail`、`first_divergence.error_code=policy_ref_mismatch`；
 - 签名按 `(signer, key_version)` 查 keyring：坏签名 `fail`、缺公钥/缺策略要求签名 `missing_evidence`；仅全部通过才 `pass`；
 - 检查点签名绑定 `CHECKPOINT_DOMAIN_V2 || checkpoint_id || 0x00 || digest`；无见证或 keyring 缺公钥 → `missing_evidence`，错签名/篡改摘要/篡改 `checkpoint_id` → `fail`。
 
 ## 2. 升级手册
 
-1. **门禁顺序不可跳过**：`fmt`（workspace + SQLite crate）→ `clippy -D warnings`（两边）→ `cargo test --workspace --all-targets`（含 `p0_command_receipt` / `p0_governance_parity` / `p0_audit_fail_closed` / `p0_cli_fail_closed`）→ SQLite crate 全量测试（含 `p0_store_contract` / `p0_atomicity`）→ 当前 commit 新构建 binding 下的 Python 套件（含 `test_kernel_adversarial.py`）→ shadow report → 证据与规范摘要。
-2. **Schema 变更**：新增 payload 变体必须同步 `FORMAL-MAPPING.md` 与对应测试；命令语义变更必须升 `schema_version`。
+1. **门禁顺序不可跳过**：`fmt`（workspace + SQLite crate）→ `clippy -D warnings`（两边）→ `cargo test --workspace --all-targets`（含 `p0_command_receipt` / `p0_governance_parity` / `p0_audit_fail_closed` / `p0_tenant_isolation` / `p0_cli_fail_closed`）→ SQLite crate 全量测试（含 `p0_store_contract` / `p0_atomicity` / `p0_tenant_isolation`）→ 当前 commit 新构建 binding 下的 Python 套件（含 `test_kernel_adversarial.py` 的跨租户与旧绑定拒绝用例）→ shadow report → 证据与规范摘要。
+2. **Schema 变更**：新增 payload 变体必须同步 `FORMAL-MAPPING.md` 与对应测试；命令语义变更必须升 `schema_version`；SQLite store schema 变更必须升 `PRAGMA user_version` 并在 `create_schema` 中提供旧版本迁移路径（v1→v2：表按 `(tenant_id, stream_id)` 重建，保留原 `streams.tenant_id` 的事件与审计数据）。
 3. **版本记录**：`decision_hash` 与 `policy_ref` 随决策落盘；`AnchorSpec.version` 递增并写入 `anchor_chain`，禁止原地修改旧锚点。
 4. **发布**：`cargo build --release --workspace`；SQLite crate 单独 workspace 需在 CI 上 `cargo test --manifest-path crates/agentrsi-store-sqlite/Cargo.toml` 通过；PyO3 wheel 需 `maturin build` 并在 FIDES venv 离线安装验证。
 5. **证据再生成**（binding 必须在当前 commit 上重新构建）：
@@ -84,3 +90,4 @@ PYTHONPATH=/c/ars/pyimport FIDES/.venv/Scripts/python.exe -c \
 - `evidence/v2_stream.jsonl`：旧审计夹具（无签名，显式 `--mode hash_only`）
 - `evidence/FAILOVER_DRILL.md`：恢复演练记录
 - `docs/THREAT_MODEL.md`：生产威胁模型评审（含残余风险）
+- P0 边界验收回归：`crates/agentrsi-conformance/tests/p0_tenant_isolation.rs`（内存 3）、`crates/agentrsi-store-sqlite/tests/p0_tenant_isolation.rs`（SQLite 3，含 v1→v2 迁移）、`crates/agentrsi-cli/tests/p0_cli_fail_closed.rs`（7，含混合输入不出 pass 与 diff 真实校验）、FIDES `tests/test_kernel_adversarial.py`（跨租户隔离 + 旧绑定缺契约版本拒绝）

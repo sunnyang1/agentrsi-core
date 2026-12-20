@@ -16,7 +16,7 @@ use agentrsi_store::EventStore;
 use agentrsi_types::{
     AppendError, AppendReceipt, AppendRequest, CommandContext, CommandOutcome, DecisionOutcome,
     EventContent, EventEnvelope, EventId, EventPayload, Hash256, OutboxMessage, PolicySnapshot,
-    Rejection, SchemaVersion, StreamId, StreamVersion,
+    Rejection, SchemaVersion, StreamId, StreamVersion, TenantId,
 };
 use thiserror::Error;
 
@@ -292,6 +292,7 @@ fn release_task_resources<S: EventStore>(
 
 fn read_original_range<S: EventStore>(
     store: &S,
+    tenant: &TenantId,
     stream_id: &StreamId,
     range: Option<(StreamVersion, StreamVersion)>,
 ) -> Result<Vec<EventEnvelope>, RuntimeError> {
@@ -302,7 +303,7 @@ fn read_original_range<S: EventStore>(
         return Ok(Vec::new());
     }
     let limit = (last.0 - first.0 + 1) as usize;
-    let events = store.read_stream(stream_id, first, limit)?;
+    let events = store.read_stream(tenant, stream_id, first, limit)?;
     Ok(events
         .into_iter()
         .filter(|e| e.stream_version() <= last)
@@ -349,7 +350,8 @@ where
             ));
         }
         receipt.replay_from_cache = true;
-        let original_events = read_original_range(store, stream_id, receipt.event_range)?;
+        let original_events =
+            read_original_range(store, &context.tenant, stream_id, receipt.event_range)?;
         return Ok(CommandResult {
             outcome: receipt.outcome,
             decision_hash: receipt.decision_hash,
@@ -360,7 +362,7 @@ where
         });
     }
 
-    let head = store.head(stream_id)?;
+    let head = store.head(&context.tenant, stream_id)?;
     let head_version = head
         .as_ref()
         .map(|h| h.version)
@@ -463,7 +465,7 @@ where
             let mut prev_id = if head_version == StreamVersion::ZERO {
                 None
             } else {
-                let last = store.read_stream(stream_id, head_version, 1)?;
+                let last = store.read_stream(&context.tenant, stream_id, head_version, 1)?;
                 let last = last.last().ok_or_else(|| {
                     RuntimeError::InvalidContext(
                         "head exists but stream has no event at head version".into(),
@@ -546,7 +548,8 @@ where
             };
             let receipt = store.append(request)?;
             if receipt.replay_from_cache {
-                let original_events = read_original_range(store, stream_id, receipt.event_range)?;
+                let original_events =
+                    read_original_range(store, &context.tenant, stream_id, receipt.event_range)?;
                 return Ok(CommandResult {
                     outcome: receipt.outcome,
                     decision_hash: receipt.decision_hash,

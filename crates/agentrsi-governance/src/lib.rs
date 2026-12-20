@@ -829,7 +829,10 @@ impl TaskState {
                 }
             };
             let audit = AuditRecord {
-                audit_id: EventId::from_verified(format!("audit-{}", context.command_id)),
+                audit_id: EventId::from_verified(format!(
+                    "audit-{}-{}",
+                    context.tenant, context.command_id
+                )),
                 engine_id: "governance".into(),
                 kind: AuditRecordKind::RejectedAttempt,
                 command_hash: context.request_hash,

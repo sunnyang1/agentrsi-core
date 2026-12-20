@@ -194,7 +194,7 @@ The idea landed as a standalone Rust workspace in this repository, pushed as `su
 | R2 Pure governance kernel | Done | State machine, seven gates, rework counting, resource streams, anchors, Scorecard dominance, CRDT, independent semantic verifier, PyO3 binding |
 | R3 Persistence / runtime / Python cutover | Done | In-memory + SQLite stores, snapshots, Saga, Outbox idempotency, quotas, `KernelService`; authoritative writes cut over to Rust (`KernelSession`), fail-closed, zero shadow divergence (5 decisions, 116 events, 7 lifecycle scenarios / 37 steps); per-command receipt/idempotent replay, real decision evidence (`decision_hash`, `recorded_at`), single-transaction SQLite commits; JSONL journal is export-only |
 | R4 Evolution and execution proof | Done | Commit–reveal, approval domain v2, EXECUTE / ATTEST / CHALLENGE, transparency checkpoint digest with real witness signature verification (versioned keyring, key_version pinned, fail/missing_evidence closed) |
-| R5 Extension and productionisation | Done (core) / ongoing | Threat model review, audit/upgrade/rollback runbooks, failover drill, multi-tenant quota and service facade, governance snapshot injection (`DecisionContextSnapshot`), production configuration gate (`ADLRSI_KERNEL_AUTHORITATIVE=1` requires SQLite DB + keyring), SQLite crate builds and passes 14 tests. PostgreSQL multi-instance, external witness archive and signed supply-chain releases remain the blueprint's ongoing phase |
+| R5 Extension and productionisation | Done (core) / ongoing | Threat model review, audit/upgrade/rollback runbooks, failover drill, multi-tenant quota and service facade, governance snapshot injection (`DecisionContextSnapshot`), production configuration gate (`ADLRSI_KERNEL_AUTHORITATIVE=1` requires SQLite DB + keyring), SQLite crate builds and passes 17 tests (tenant-scoped `(tenant_id, stream_id)` keys, tenant-scoped audit namespace, v1→v2 migration). PostgreSQL multi-instance, external witness archive and signed supply-chain releases remain the blueprint's ongoing phase |
 
 #### 4.2 What was verified in this repository
 
@@ -202,14 +202,16 @@ Re-run on 2026-12-20:
 
 | Gate | Result |
 |---|---|
-| `cargo test --workspace --all-targets` | **92 passed, 0 failed** (includes P0 conformance 21 + CLI fail-closed 5) |
-| `cargo test --manifest-path crates/agentrsi-store-sqlite/Cargo.toml` | **14 passed, 0 failed** (3 baseline + 4 store-contract + 7 atomicity/failure-injection) |
+| `cargo test --workspace --all-targets` | **97 passed, 0 failed** (includes P0 conformance 24: audit fail-closed 9 + command receipt 7 + governance parity 5 + tenant isolation 3; CLI fail-closed 7) |
+| `cargo test --manifest-path crates/agentrsi-store-sqlite/Cargo.toml` | **17 passed, 0 failed** (3 baseline + 4 store-contract + 7 atomicity/failure-injection + 3 tenant-isolation / legacy migration) |
 | `cargo fmt --all -- --check` / `cargo clippy --workspace --all-targets -- -D warnings` | Clean (SQLite crate separately clean too) |
-| FIDES pytest through the PyO3 binding (8 files) | **93 passed, 7 skipped** (was 81 passed before the 12 adversarial tests) |
+| FIDES pytest through the PyO3 binding (8 files) | **95 passed, 7 skipped** (81 baseline + 12 prior adversarial + cross-tenant isolation + stale-binding contract-version refusal) |
 | `golden/shadow_report.py` | `decision_divergences: 0`, `hash_divergences: 0`, `lifecycle_divergences: 0` over 5 decisions + 116 events + 7 lifecycle scenarios / 37 steps |
 | `golden/canonical_digest.py` | `9608943e…b6c2`, identical to `golden/cross_platform_digest.txt` |
 | `agentrsi audit verify --store evidence/kernel_stream_v2.jsonl --policy evidence/kernel_policy.json --mode hash_only` | `status: pass`, `verified_range: [1,5]`, `head_hash: 9fcf4fb8…e6d3`, `projection_summary.consistent: true`; full mode without signatures exits 1 `MissingEvidence` |
 | `agentrsi audit verify-checkpoint --checkpoint evidence/checkpoint.json --keyring evidence/checkpoint_keyring.json` | `status: pass`, `verified: 1`, `missing_key: 0`; no keyring exits 1 `missing_evidence` |
+| `agentrsi audit verify` on valid lines followed by malformed JSONL | exit 1; stdout contains **no** `"status":"pass"` line (verdict computed across all reports before printing) |
+| `agentrsi audit diff --stream task:runbook-v2 --snapshot evidence/kernel_snapshot.json --policy evidence/kernel_policy.json --mode hash_only` | authentic stream `consistent: true`, exit 0; swapped first two events → L1 `stream_verification_failed` with `first_divergence`, `consistent: false`, exit 1; tampered middle hash with unchanged last event also fails |
 
 #### 4.3 Golden anchors
 
@@ -232,6 +234,16 @@ These are deliberately not hidden or "wished away":
 4. **External witness archive, PostgreSQL multi-instance failover, and supply-chain signing / SBOM** are the ongoing R5 phase. SQLite single-writer deployment is the current concrete target.
 5. **GitHub Actions workflow is configured but was not observed running in the cloud.** The same commands were re-verified locally on Windows; cross-OS claims are backed by the committed digest baseline and CI definition, not by a claimed green cloud run.
 6. **Cross-stream replay protection** (replaying old events into a new stream) is covered by `expected_version` + OCC + command idempotency (receipt lookup precedes version checks; a rejected command retried still returns the original rejection and decision hash without side effects); higher-level correlation validation belongs to the caller.
+7. **Independent boundary acceptance vs. existing tests.** The 26 P0 tests of the first round passed, yet an independent adversarial probe still reproduced four contract gaps that those tests did not cover. All four are now fixed at the storage / CLI / binding boundary and frozen as regression probes (see §4.5); "original suite green" and "independent boundary acceptance green" are tracked separately from here on.
+
+#### 4.5 P0 closure after independent boundary review (2026-12-20)
+
+Four independent probes failed against the first P0 round and are now closed with executable regression tests on both backends:
+
+1. **Tenant ownership and namespace (P0.1).** Stream keys, heads and reads are tenant-scoped inside the store contract itself — `(tenant_id, stream_id)` in both `agentrsi-store` (memory) and `agentrsi-store-sqlite` (schema plus `PRAGMA user_version` 2 migration from v1 rows) — not checked only in Python or at commit call sites. `AppendRequest.tenant` must be non-empty and every event's `content.tenant` must equal it; a foreign tenant cannot append, read, fold or replay another tenant's stream. Rejection audit ids are tenant-namespaced (`audit-{tenant}-{command_id}`), so two tenants may reuse the same `command_id` and both retain independent receipts, audit records and idempotent replays. Acceptance probes: `p0_tenant_isolation` (memory 3 + SQLite 3, including legacy v1 → v2 migration) and FIDES `test_cross_tenant_streams_and_rejection_audits_are_isolated`.
+2. **CLI aggregated verdict and real `audit diff` (P0.2).** `audit verify` computes all report verdicts before printing anything: any non-pass report means non-zero exit and stdout never contains `"status":"pass"`. `audit diff` runs full `verify_stream` (L1 version/order/duplicate/forward-chain, L2 hashes, L4 independent semantic fold, L5 policy, keyring/signature check in `full` mode) before comparing the snapshot head, and fails with `consistent:false` plus a `first_divergence` object (exit 1) on any stream violation, not only on a head mismatch. `--mode hash_only` remains an explicit legacy opt-in. Probes: `p0_cli_fail_closed` (`cli_verify_mixed_input_never_prints_pass`, `cli_diff_really_verifies_order_chain_hash_and_semantics`).
+3. **Binding contract version (P0.3).** `agentrsi_py` exports `KERNEL_CONTRACT_VERSION`; `FIDES/adl_lite/kernel_authority.load_kernel()` refuses an import whose contract version is absent or mismatched, so a stale `.pyd` cannot be used with a newer Python layer. Probe: `test_stale_binding_without_contract_version_is_refused`.
+4. **Gate record.** Original suite: 92 Rust / 14 SQLite / 93 Python passed. Independent boundary closure: 97 Rust / 17 SQLite / 95 Python passed, 0 failed, plus the explicit CLI positive/negative smoke below. Both records are kept distinct in `evidence/FAILOVER_DRILL.md` §5.
 
 ---
 
@@ -339,7 +351,7 @@ On the original Windows host without MSVC, `pip install ziglang` provided a `zig
 export CC="C:/ars/cshim/gcc.exe" AR="C:/ars/cshim/ar.exe"
 export CARGO_TARGET_DIR=/c/ars-sqlite
 cargo +stable-x86_64-pc-windows-gnu test --manifest-path crates/agentrsi-store-sqlite/Cargo.toml
-# 3 baseline + 4 store-contract + 7 atomicity/failure-injection = 14 passed
+# 3 baseline + 4 store-contract + 7 atomicity/failure-injection + 3 tenant-isolation/migration = 17 passed
 # baseline: snapshot_roundtrip / sqlite_append_is_idempotent_and_atomic / sqlite_detects_version_conflict
 ```
 
@@ -367,7 +379,7 @@ PYTHONPATH="<binding dir>" ./.venv/Scripts/python.exe -m pytest -q \
   tests/test_kernel_adversarial.py \
   tests/test_maat_governance.py tests/test_agents_task.py \
   tests/test_canonicalization.py tests/test_merkle.py tests/test_crdt_proofs.py
-# 93 passed, 7 skipped (81 pre-existing + 12 adversarial)
+# 95 passed, 7 skipped (81 pre-existing + 12 prior adversarial + cross-tenant + stale-binding probe)
 ```
 
 > On the sandboxed Windows host, pytest's default `tmp_path` cleanup trips a `safe-delete` guard; using `--basetemp` inside the workspace produces the complete summary line. CI has no such restriction.
@@ -398,8 +410,11 @@ $BIN audit verify --store evidence/kernel_stream_v2.jsonl --policy evidence/kern
 $BIN audit replay --stream task:runbook-v2 --policy evidence/kernel_policy.json --mode hash_only \
   < evidence/kernel_stream_v2.jsonl
 
-# Compare snapshot head with replay head (exit 1 on mismatch)
+# Verify the whole replay stream (order/version/forward chain/hashes/semantic fold/policy)
+# and then compare its head with the snapshot (exit 1 with consistent:false + first_divergence
+# on any stream violation or head mismatch; --mode hash_only is explicit legacy opt-in)
 $BIN audit diff --stream task:runbook-v2 --snapshot evidence/kernel_snapshot.json \
+  --policy evidence/kernel_policy.json --mode hash_only \
   < evidence/kernel_stream_v2.jsonl
 
 # Transparency checkpoint with witness signatures (missing keyring/signatures => missing_evidence, exit 1;
@@ -412,7 +427,8 @@ Behavior guarantees:
 
 - Missing `--policy` for a stream whose events carry `policy_ref` returns `missing_evidence` and exit code 1; events are still structurally/hash verified.
 - A policy whose `policy_ref` does not match the events returns `fail` with `first_divergence.error_code = policy_ref_mismatch`.
-- Empty input, malformed JSONL, missing target streams and malformed snapshots all exit non-zero; `replay` / `diff` are fail-closed.
+- Empty input, malformed JSONL, missing target streams and malformed snapshots all exit non-zero; `audit verify` computes every report before printing anything, so a mixed stream (valid lines + one bad line) exits 1 and stdout never contains `"status":"pass"`.
+- `audit diff` first runs full stream verification (L1 order/version/duplicate/forward chain, L2 hashes, L4 independent semantic fold, L5 policy and keyring checks) and only then compares `replay_head` with `snapshot_head`. Any failure prints `consistent:false` with `first_divergence` (`error_code: stream_verification_failed` or `head_mismatch`) and exits 1. Reordering or editing any middle event fails even when the last event hash is unchanged.
 - Event signatures are verified against a versioned keyring (`{signer, key_version}` lookup, no fallback across versions). Without `--mode hash_only`, unsigned events are `missing_evidence`; a bad signature is `fail`.
 - `verify_jsonl` groups events by `stream_id`; multi-event streams are verified as a whole with per-stream SHA-256 chain continuity.
 - Python-side equivalent: `agentrsi_py.verify_jsonl_binding(jsonl_path, json.dumps({"policy": policy}))`; pass `{"mode": "hash_only"}` to opt into legacy hash-only verification.
@@ -424,6 +440,8 @@ Behavior guarantees:
 - **Persistence:** pass `db_path=` (or `ADLRSI_KERNEL_DB`) for SQLite, `:memory:` for an in-memory store. SQLite commits are a single `IMMEDIATE` transaction with failure injection tests proving all-or-nothing rollback. `journal_path=` / `ADLRSI_KERNEL_JOURNAL` is rejected at startup: JSONL journal is export / offline-audit format only (ADR-011).
 - **Idempotency:** a repeated `command_id` with the same request fingerprint returns the original receipt (`replay_from_cache: true`) and events without writing again; the same `command_id` with a different fingerprint fails with `DuplicateCommandDifferentPayload`. Receipt lookup precedes version checks, so retried rejections return the original rejection and decision hash; rejected commands never create stream rows or events.
 - **Decision evidence:** accepted commands persist the decision hash, events, Outbox intents and audit records under `decision_hash`; rejected commands persist a rejection record with a non-zero `decision_hash`. Receipts, evidence, audit `record_hash` and per-stream sequences are consistent.
+- **Tenant namespace:** the store contract keys streams, heads, events and snapshots by `(tenant, stream_id)` and audit records by `(tenant, audit_id)` in both memory and SQLite. `AppendRequest.tenant` must be non-empty and equal every event's `content.tenant`; foreign-tenant append/read/replay is rejected at the store layer. Rejection audit ids are deterministic per tenant (`audit-{tenant}-{command_id}`), so the same `command_id` in two tenants yields independent receipts and audit rows. `KernelSession` read helpers (`head_json`, `stream_events_json`, `state_json`) take an optional tenant argument defaulting to `research`. SQLite migrates legacy v1 rows to `PRAGMA user_version = 2` on open (rebuilding tables with tenant composite keys, preserving old `streams.tenant_id`).
+- **Binding contract version:** `agentrsi_py.KERNEL_CONTRACT_VERSION` is exported by the PyO3 module and checked against `EXPECTED_KERNEL_CONTRACT_VERSION` in `FIDES/adl_lite/kernel_authority.py::load_kernel()`; a stale `.pyd` missing or mismatching the constant is refused instead of silently used.
 - **Context snapshot:** `DecisionContextSnapshot` carries `schema_version`, `policy_revision`, `known_capabilities`, `known_parents`, `active_actors` and shared `resource_state`; the kernel's gate evaluation reads only this evidence (`decision_context`), validated against the decision policy. Booleans such as `allowed` are ignored.
 
 Production cutover contract:
@@ -502,12 +520,12 @@ Formal mapping (Coq / TLA⁺ theorems ↔ Rust tests) lives in `schemas/FORMAL-M
 
 1. Check out this repo and the `sunnyang1/agentRSI` Python oracle into `FIDES/`.
 2. Install the oracle editable with pytest.
-3. `cargo fmt --check`, `cargo clippy --all-targets -D warnings`, `cargo test --workspace --all-targets`, plus the explicit P0 suites (`p0_command_receipt`, `p0_governance_parity`, `p0_audit_fail_closed`, `p0_cli_fail_closed`), conformance tests.
+3. `cargo fmt --check`, `cargo clippy --all-targets -D warnings`, `cargo test --workspace --all-targets`, plus the explicit P0 suites (`p0_command_receipt`, `p0_governance_parity`, `p0_audit_fail_closed`, `p0_tenant_isolation`, `p0_cli_fail_closed`), conformance tests.
 4. Build `agentrsi-py`, build a maturin wheel, install it offline and import it.
 5. Run the 8 Python test files through the binding (including `test_kernel_adversarial.py`).
 6. Regenerate/verify shadow report, `KernelSession` evidence (`golden/generate_kernel_evidence.py`), the signed checkpoint (`sign_runbook_checkpoint` example) and the cross-platform digest.
-7. Smoke-test every audit runbook command, including the expected non-zero `missing_evidence` paths (full verify of unsigned stream, hash_only without policy, empty/malformed input, checkpoint without keyring).
-8. Test the standalone SQLite crate (`p0_store_contract`, `p0_atomicity` plus baseline) and build the workspace in release mode.
+7. Smoke-test every audit runbook command, including the expected non-zero `missing_evidence` paths (full verify of unsigned stream, hash_only without policy, empty/malformed input, mixed valid+malformed verify never printing `pass`, reordered `audit diff` failing with `consistent:false`, checkpoint without keyring).
+8. Test the standalone SQLite crate (`p0_store_contract`, `p0_atomicity`, `p0_tenant_isolation` including legacy v1 migration plus baseline) and build the workspace in release mode.
 9. A separate `corpus-reproducibility` job regenerates the corpus and asserts no git diff.
 
 ---

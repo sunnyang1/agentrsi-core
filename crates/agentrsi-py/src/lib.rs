@@ -254,20 +254,25 @@ enum BackendStore {
 impl EventStore for BackendStore {
     fn read_stream(
         &self,
+        tenant: &TenantId,
         stream_id: &StreamId,
         from: StreamVersion,
         limit: usize,
     ) -> Result<Vec<EventEnvelope>, AppendError> {
         match self {
-            Self::Memory(store) => store.read_stream(stream_id, from, limit),
-            Self::Sqlite(store) => store.read_stream(stream_id, from, limit),
+            Self::Memory(store) => store.read_stream(tenant, stream_id, from, limit),
+            Self::Sqlite(store) => store.read_stream(tenant, stream_id, from, limit),
         }
     }
 
-    fn head(&self, stream_id: &StreamId) -> Result<Option<StreamHead>, AppendError> {
+    fn head(
+        &self,
+        tenant: &TenantId,
+        stream_id: &StreamId,
+    ) -> Result<Option<StreamHead>, AppendError> {
         match self {
-            Self::Memory(store) => store.head(stream_id),
-            Self::Sqlite(store) => store.head(stream_id),
+            Self::Memory(store) => store.head(tenant, stream_id),
+            Self::Sqlite(store) => store.head(tenant, stream_id),
         }
     }
 
@@ -337,11 +342,12 @@ struct SessionInner {
 impl SessionInner {
     fn replay_state(
         &self,
+        tenant: &TenantId,
         stream_id: &StreamId,
     ) -> Result<(TaskState, Option<StreamHead>), String> {
         let head = self
             .store
-            .head(stream_id)
+            .head(tenant, stream_id)
             .map_err(|e| format!("store head failed: {e}"))?;
         let mut state = TaskState {
             stream_id: stream_id.clone(),
@@ -350,7 +356,7 @@ impl SessionInner {
         if let Some(h) = &head {
             let events = self
                 .store
-                .read_stream(stream_id, StreamVersion::ZERO, usize::MAX)
+                .read_stream(tenant, stream_id, StreamVersion::ZERO, usize::MAX)
                 .map_err(|e| format!("store read failed: {e}"))?;
             for event in &events {
                 state = state
@@ -614,7 +620,7 @@ impl KernelSession {
         }
 
         // 1. Decide/fold happen on the authoritative persisted stream.
-        let (state, head) = match inner.replay_state(&sid) {
+        let (state, head) = match inner.replay_state(&prepared.tenant, &sid) {
             Ok(v) => v,
             Err(message) => return Ok(rejected_json("FoldFailed", &message)),
         };
@@ -639,7 +645,12 @@ impl KernelSession {
             }
             let original_events = match receipt.event_range {
                 Some((first, last)) if last.0 >= first.0 => store
-                    .read_stream(&sid, first, (last.0 - first.0 + 1) as usize)
+                    .read_stream(
+                        &prepared.tenant,
+                        &sid,
+                        first,
+                        (last.0 - first.0 + 1) as usize,
+                    )
                     .map_err(|e| PyValueError::new_err(format!("store read failed: {e}")))?
                     .into_iter()
                     .filter(|e| e.stream_version() <= last)
@@ -649,7 +660,7 @@ impl KernelSession {
             receipt.replay_from_cache = true;
             // Rebuild current state for the response (the stream may have
             // advanced after the original command).
-            let (current_state, _) = match inner.replay_state(&sid) {
+            let (current_state, _) = match inner.replay_state(&prepared.tenant, &sid) {
                 Ok(v) => v,
                 Err(message) => return Ok(rejected_json("FoldFailed", &message)),
             };
@@ -704,37 +715,43 @@ impl KernelSession {
         }
     }
 
-    /// head_json(stream_id) -> JSON or "null"
-    fn head_json(&self, stream_id: &str) -> PyResult<String> {
+    /// head_json(stream_id, tenant="research") -> JSON or "null"
+    #[pyo3(signature = (stream_id, tenant = "research"))]
+    fn head_json(&self, stream_id: &str, tenant: &str) -> PyResult<String> {
         let sid = StreamId::new(stream_id)
             .map_err(|e| PyValueError::new_err(format!("invalid stream id: {e}")))?;
+        let tenant = TenantId::new(tenant)
+            .map_err(|e| PyValueError::new_err(format!("invalid tenant: {e}")))?;
         let inner = self
             .inner
             .lock()
             .map_err(|_| PyValueError::new_err("kernel session lock poisoned"))?;
         let head = inner
             .store
-            .head(&sid)
+            .head(&tenant, &sid)
             .map_err(|e| PyValueError::new_err(format!("store head failed: {e}")))?;
         serde_json::to_string(&head).map_err(|e| PyValueError::new_err(e.to_string()))
     }
 
-    /// stream_events_json(stream_id) -> JSON list of committed envelopes
-    fn stream_events_json(&self, stream_id: &str) -> PyResult<String> {
+    /// stream_events_json(stream_id, tenant="research") -> JSON list of committed envelopes
+    #[pyo3(signature = (stream_id, tenant = "research"))]
+    fn stream_events_json(&self, stream_id: &str, tenant: &str) -> PyResult<String> {
         let sid = StreamId::new(stream_id)
             .map_err(|e| PyValueError::new_err(format!("invalid stream id: {e}")))?;
+        let tenant = TenantId::new(tenant)
+            .map_err(|e| PyValueError::new_err(format!("invalid tenant: {e}")))?;
         let inner = self
             .inner
             .lock()
             .map_err(|_| PyValueError::new_err("kernel session lock poisoned"))?;
         let events: Vec<EventEnvelope> = match inner
             .store
-            .head(&sid)
+            .head(&tenant, &sid)
             .map_err(|e| PyValueError::new_err(format!("store head failed: {e}")))?
         {
             Some(_) => inner
                 .store
-                .read_stream(&sid, StreamVersion::ZERO, usize::MAX)
+                .read_stream(&tenant, &sid, StreamVersion::ZERO, usize::MAX)
                 .map_err(|e| PyValueError::new_err(format!("store read failed: {e}")))?,
             None => vec![],
         };
@@ -761,15 +778,20 @@ impl KernelSession {
             .map_err(|e| PyValueError::new_err(e.to_string()))
     }
 
-    /// state_json(stream_id) -> JSON folded from the Rust store
-    fn state_json(&self, stream_id: &str) -> PyResult<String> {
+    /// state_json(stream_id, tenant="research") -> JSON folded from the Rust store
+    #[pyo3(signature = (stream_id, tenant = "research"))]
+    fn state_json(&self, stream_id: &str, tenant: &str) -> PyResult<String> {
         let sid = StreamId::new(stream_id)
             .map_err(|e| PyValueError::new_err(format!("invalid stream id: {e}")))?;
+        let tenant = TenantId::new(tenant)
+            .map_err(|e| PyValueError::new_err(format!("invalid tenant: {e}")))?;
         let inner = self
             .inner
             .lock()
             .map_err(|_| PyValueError::new_err("kernel session lock poisoned"))?;
-        let (state, _) = inner.replay_state(&sid).map_err(PyValueError::new_err)?;
+        let (state, _) = inner
+            .replay_state(&tenant, &sid)
+            .map_err(PyValueError::new_err)?;
         serde_json::to_string(&state).map_err(|e| PyValueError::new_err(e.to_string()))
     }
 
@@ -833,6 +855,12 @@ fn agentrsi_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "DECISION_CONTEXT_SCHEMA_VERSION",
         DECISION_CONTEXT_SCHEMA_VERSION,
     )?;
+    m.add("KERNEL_CONTRACT_VERSION", KERNEL_CONTRACT_VERSION)?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     Ok(())
 }
+
+/// Binding contract version checked by Python on load so a stale `.pyd`
+/// build (pre-tenant-namespace or pre-ADR-011) fails closed instead of being
+/// silently used.
+pub const KERNEL_CONTRACT_VERSION: &str = "adr-011-tenant-scoped-v2";

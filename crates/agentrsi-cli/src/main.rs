@@ -20,12 +20,12 @@ type CliResult<T> = Result<T, String>;
 fn usage() {
     eprintln!(
         "agentrsi <command> [args]\n\
-         commands://n//
+         commands:\n\
            audit verify --store <path> [--policy <file>] [--keyring <file>] [--mode full|hash_only] [--tenant <id>]\n\
            audit replay --stream <id> [--policy <file>] [--keyring <file>] [--mode full|hash_only]   replay JSONL from stdin\n\
            audit explain --event <id>                              explain one event from JSONL\n\
            audit export-proof --stream <id>                        export Merkle proof inputs from JSONL\n\
-           audit diff --stream <id> --snapshot <file>              compare replay head with snapshot\n\
+           audit diff --stream <id> --snapshot <file> [--policy <file>] [--keyring <file>] [--mode full|hash_only] [--tenant <id>]\n\
            audit verify-checkpoint --checkpoint <file> [--keyring <file>]\n\
          "
     );
@@ -145,13 +145,22 @@ fn run(args: &[String]) -> CliResult<()> {
             if reports.is_empty() {
                 return Err("empty input: no events verified".into());
             }
-            print_reports(&reports);
+            // Decide on the complete report set before emitting anything: a
+            // failed verification never prints a pass line, even when some
+            // streams in the same input passed.
             if let Some(report) = reports.iter().find(|r| r.status != AuditStatus::Pass) {
-                return Err(format!(
+                let message = format!(
                     "audit did not pass: stream {} status {:?}",
                     report.stream_id, report.status
-                ));
+                );
+                let failed: Vec<AuditReport> = reports
+                    .into_iter()
+                    .filter(|r| r.status != AuditStatus::Pass)
+                    .collect();
+                print_reports(&failed);
+                return Err(message);
             }
+            print_reports(&reports);
             Ok(())
         }
         ("audit", "replay") => {
@@ -222,10 +231,6 @@ fn run(args: &[String]) -> CliResult<()> {
             let snapshot_path = value_of(args, "--snapshot")
                 .ok_or_else(|| "--snapshot <file> is required".to_string())?;
             let envelopes = stream_events(parse_envelopes(&read_stdin())?, &stream)?;
-            let replay_head = envelopes
-                .last()
-                .map(|e| e.hash.to_hex())
-                .ok_or_else(|| "empty replay stream".to_string())?;
             let snapshot_text = read_file(&snapshot_path, "snapshot")?;
             let snapshot: serde_json::Value = serde_json::from_str(&snapshot_text)
                 .map_err(|e| format!("invalid snapshot JSON {snapshot_path}: {e}"))?;
@@ -240,23 +245,81 @@ fn run(args: &[String]) -> CliResult<()> {
                 .filter(|s| !s.trim().is_empty())
                 .ok_or_else(|| format!("snapshot {snapshot_path} missing head_hash"))?
                 .to_string();
-            let consistent = snapshot_head == replay_head;
+            // Real replay verification (L1 order/chain, L2 hashes, L5 policy,
+            // L3 signatures, L4 stream versions + independent semantic fold)
+            // must pass before the snapshot head is compared.
+            let keyring = load_keyring(args)?;
+            let mode = load_mode(args)?;
+            let policy = load_policy(args)?;
+            let tenant = load_tenant(args)?;
+            let stream_id =
+                StreamId::new(&stream).map_err(|e| format!("invalid --stream {stream}: {e}"))?;
+            let to = envelopes.iter().map(|e| e.content.stream_version).max();
+            let options = VerifyOptions {
+                from: StreamVersion::ZERO,
+                to,
+                keyring: &keyring,
+                policy: policy.as_ref(),
+                tenant: tenant.as_ref(),
+                mode,
+            };
+            let report = verify_stream(&stream_id, &envelopes, &options)
+                .map_err(|e| format!("diff verify error: {e}"))?;
+            let replay_head = report.head_hash.to_hex();
+            let verified = report.status == AuditStatus::Pass;
+            let consistent = verified && snapshot_head == replay_head;
             let mut output = serde_json::json!({
                 "stream": stream,
                 "replay_head": replay_head,
                 "snapshot_head": snapshot_head,
                 "consistent": consistent,
+                "verification": {
+                    "audit_status": report.status,
+                    "mode": report.mode,
+                    "event_count": report.event_count,
+                    "projection_consistent": report.projection_summary.consistent,
+                },
             });
             if !consistent {
-                output["first_divergence"] = serde_json::json!({
-                    "stream": stream,
-                    "error_code": "head_mismatch",
-                    "expected_head_hash": snapshot_head,
-                    "actual_head_hash": replay_head,
-                });
+                if !verified {
+                    let divergence = match &report.first_divergence {
+                        Some(d) => serde_json::json!({
+                            "stream": stream,
+                            "error_code": "stream_verification_failed",
+                            "audit_error_code": d.error_code,
+                            "event_id": d.event_id,
+                            "stream_version": d.stream_version.0,
+                            "expected_hash": d.expected_hash.to_hex(),
+                            "actual_hash": d.actual_hash.to_hex(),
+                            "expected_state": d.expected_state,
+                            "actual_state": d.actual_state,
+                            "explanation": d.explanation,
+                        }),
+                        None => serde_json::json!({
+                            "stream": stream,
+                            "error_code": "stream_verification_failed",
+                            "audit_status": report.status,
+                            "evidence_gap": report.evidence_gap,
+                        }),
+                    };
+                    output["first_divergence"] = divergence;
+                } else {
+                    output["first_divergence"] = serde_json::json!({
+                        "stream": stream,
+                        "error_code": "head_mismatch",
+                        "expected_head_hash": snapshot_head,
+                        "actual_head_hash": replay_head,
+                    });
+                }
             }
             println!("{output}");
             if !consistent {
+                if !verified {
+                    return Err(format!(
+                        "diff verification did not pass for stream {stream}: status {:?}",
+                        report.status
+                    ));
+                }
                 return Err(format!(
                     "snapshot head mismatch for stream {stream}: snapshot {snapshot_head} != replay {replay_head}"
                 ));

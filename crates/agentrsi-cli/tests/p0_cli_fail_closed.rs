@@ -473,6 +473,8 @@ fn cli_diff_is_fail_closed_for_missing_invalid_snapshot_and_head_mismatch() {
             stream,
             "--snapshot",
             wrong_head.to_str().unwrap(),
+            "--keyring",
+            ring.to_str().unwrap(),
         ],
         Some(&jsonl),
     );
@@ -493,6 +495,8 @@ fn cli_diff_is_fail_closed_for_missing_invalid_snapshot_and_head_mismatch() {
             stream,
             "--snapshot",
             matching.to_str().unwrap(),
+            "--keyring",
+            ring.to_str().unwrap(),
         ],
         Some(&jsonl),
     );
@@ -529,7 +533,6 @@ fn cli_diff_is_fail_closed_for_missing_invalid_snapshot_and_head_mismatch() {
         Some(&jsonl),
     );
     assert!(!out.status.success());
-    let _ = ring;
 }
 
 #[test]
@@ -721,4 +724,142 @@ fn cli_verify_checkpoint_requires_real_witness_signatures() {
             stdout(&out)
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// P0.2 acceptance probes: aggregate verify output + real replay diff
+// ---------------------------------------------------------------------------
+
+fn evidence_path(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("evidence")
+        .join(name)
+}
+
+#[test]
+fn cli_verify_mixed_input_never_prints_pass() {
+    let valid = signed_event(1, None);
+    let line = serde_json::to_string(&valid).unwrap();
+    for bad in ["{broken", "{\"not\":\"an envelope\"}"] {
+        let file = tmp_file("mixed", &format!("{line}\n{bad}\n"));
+        let out = run(
+            &[
+                "audit",
+                "verify",
+                "--store",
+                file.to_str().unwrap(),
+                "--mode",
+                "hash_only",
+            ],
+            None,
+        );
+        assert!(!out.status.success(), "mixed input must fail: {bad}");
+        let text = stdout(&out);
+        assert!(
+            !text.contains("\"status\":\"pass\""),
+            "failed verify must never print pass early: {text}"
+        );
+    }
+
+    // All-valid input still prints the pass report.
+    let ok = tmp_file("mixed-ok", &format!("{line}\n"));
+    let out = run(
+        &[
+            "audit",
+            "verify",
+            "--store",
+            ok.to_str().unwrap(),
+            "--mode",
+            "hash_only",
+        ],
+        None,
+    );
+    assert!(out.status.success(), "{}", stdout(&out));
+    assert!(stdout(&out).contains("\"status\":\"pass\""));
+}
+
+#[test]
+fn cli_diff_really_verifies_order_chain_hash_and_semantics() {
+    let stream = "task:runbook-v2";
+    let stream_jsonl = std::fs::read_to_string(evidence_path("kernel_stream_v2.jsonl")).unwrap();
+    let last_hash = stream_jsonl
+        .lines()
+        .rfind(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()["hash"].clone())
+        .unwrap();
+    let snapshot = tmp_file(
+        "diff-evidence-snap",
+        &serde_json::json!({ "head_hash": last_hash }).to_string(),
+    );
+    let policy = evidence_path("kernel_policy.json");
+    let base = [
+        "audit",
+        "diff",
+        "--stream",
+        stream,
+        "--snapshot",
+        snapshot.to_str().unwrap(),
+        "--policy",
+        policy.to_str().unwrap(),
+        "--mode",
+        "hash_only",
+    ];
+
+    // Intact stream verifies and matches the snapshot head.
+    let out = run(&base, Some(&stream_jsonl));
+    assert!(
+        out.status.success(),
+        "{} {}",
+        stdout(&out),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = stdout(&out);
+    assert!(text.contains("\"consistent\":true"), "{text}");
+
+    let lines: Vec<String> = stream_jsonl
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(String::from)
+        .collect();
+    assert!(lines.len() >= 3, "fixture must be a multi-event stream");
+
+    // Swap the first two events: the final event (and thus the old naive
+    // "last hash == snapshot head" check) is unchanged.
+    let mut swapped = lines.clone();
+    swapped.swap(0, 1);
+    let swapped_input = swapped.join("\n") + "\n";
+    let out = run(&base, Some(&swapped_input));
+    assert!(
+        !out.status.success(),
+        "reordered stream must not pass diff: {}",
+        stdout(&out)
+    );
+    let text = stdout(&out);
+    assert!(text.contains("\"consistent\":false"), "{text}");
+    assert!(text.contains("\"first_divergence\""), "{text}");
+    assert!(!text.contains("\"consistent\":true"), "{text}");
+
+    // Tamper a middle event's hash while keeping the final event unchanged.
+    let mut tampered = lines.clone();
+    let mut middle: serde_json::Value = serde_json::from_str(&tampered[1]).unwrap();
+    let original = middle["hash"].as_str().unwrap().to_string();
+    let flipped = format!(
+        "{}{}",
+        if original.starts_with('0') { '1' } else { '0' },
+        &original[1..]
+    );
+    middle["hash"] = serde_json::Value::String(flipped);
+    tampered[1] = serde_json::to_string(&middle).unwrap();
+    let tampered_input = tampered.join("\n") + "\n";
+    let out = run(&base, Some(&tampered_input));
+    assert!(
+        !out.status.success(),
+        "tampered middle event must not pass diff: {}",
+        stdout(&out)
+    );
+    let text = stdout(&out);
+    assert!(text.contains("\"consistent\":false"), "{text}");
+    assert!(text.contains("\"first_divergence\""), "{text}");
 }

@@ -61,23 +61,20 @@ impl SqliteEventStore {
     }
 
     fn create_schema(&self) -> Result<(), SqliteStoreError> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| SqliteStoreError::Io(std::io::Error::other("lock poisoned")))?;
-        conn.execute_batch(
-            r#"
+        const SCHEMA_SQL: &str = r#"
             CREATE TABLE IF NOT EXISTS streams (
-                stream_id TEXT PRIMARY KEY,
-                stream_type TEXT NOT NULL,
                 tenant_id TEXT NOT NULL,
+                stream_id TEXT NOT NULL,
+                stream_type TEXT NOT NULL,
                 current_version INTEGER NOT NULL,
-                head_hash TEXT NOT NULL
+                head_hash TEXT NOT NULL,
+                PRIMARY KEY (tenant_id, stream_id)
             );
             CREATE TABLE IF NOT EXISTS events (
+                tenant_id TEXT NOT NULL,
                 stream_id TEXT NOT NULL,
                 stream_version INTEGER NOT NULL,
-                event_id TEXT NOT NULL UNIQUE,
+                event_id TEXT NOT NULL,
                 event_type TEXT NOT NULL,
                 schema_version INTEGER NOT NULL,
                 actor TEXT NOT NULL,
@@ -88,7 +85,8 @@ impl SqliteEventStore {
                 content_bytes BLOB NOT NULL,
                 envelope_bytes BLOB NOT NULL,
                 event_hash TEXT NOT NULL,
-                PRIMARY KEY (stream_id, stream_version)
+                PRIMARY KEY (tenant_id, stream_id, stream_version),
+                UNIQUE (tenant_id, event_id)
             );
             CREATE TABLE IF NOT EXISTS commands (
                 tenant_id TEXT NOT NULL,
@@ -117,7 +115,8 @@ impl SqliteEventStore {
                 PRIMARY KEY (tenant_id, command_id)
             );
             CREATE TABLE IF NOT EXISTS audit_records (
-                audit_id TEXT PRIMARY KEY,
+                tenant_id TEXT NOT NULL,
+                audit_id TEXT NOT NULL,
                 stream_id TEXT NOT NULL,
                 engine_id TEXT NOT NULL,
                 sequence INTEGER NOT NULL,
@@ -128,7 +127,8 @@ impl SqliteEventStore {
                 record_hash TEXT NOT NULL,
                 previous_hash TEXT NOT NULL,
                 recorded_at TEXT NOT NULL,
-                UNIQUE (stream_id, sequence)
+                PRIMARY KEY (tenant_id, audit_id),
+                UNIQUE (tenant_id, stream_id, sequence)
             );
             CREATE TABLE IF NOT EXISTS outbox (
                 message_id TEXT PRIMARY KEY,
@@ -150,6 +150,7 @@ impl SqliteEventStore {
                 contention_count INTEGER NOT NULL
             );
             CREATE TABLE IF NOT EXISTS snapshots (
+                tenant_id TEXT NOT NULL,
                 stream_id TEXT NOT NULL,
                 stream_version INTEGER NOT NULL,
                 state_schema_version INTEGER NOT NULL,
@@ -157,7 +158,7 @@ impl SqliteEventStore {
                 state_hash TEXT NOT NULL,
                 head_event_hash TEXT NOT NULL,
                 policy_interpreter_version TEXT NOT NULL,
-                PRIMARY KEY (stream_id, stream_version)
+                PRIMARY KEY (tenant_id, stream_id, stream_version)
             );
             CREATE TABLE IF NOT EXISTS policy_revisions (
                 policy_id TEXT NOT NULL,
@@ -168,8 +169,52 @@ impl SqliteEventStore {
                 approval_context TEXT NOT NULL,
                 PRIMARY KEY (policy_id, version)
             );
-            "#,
-        )?;
+            "#;
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| SqliteStoreError::Io(std::io::Error::other("lock poisoned")))?;
+        // Schema v1 keyed streams/events/audit rows by stream_id (or audit_id)
+        // alone. Detect it by streams having a non-PK tenant_id column and
+        // migrate all rows into the composite (tenant_id, ...) namespace.
+        let legacy_v1 = conn
+            .prepare("PRAGMA table_info(streams)")?
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(1)?, row.get::<_, i64>(5)?))
+            })?
+            .filter_map(Result::ok)
+            .any(|(name, pk)| name == "tenant_id" && pk == 0);
+        let tx = conn.transaction()?;
+        if legacy_v1 {
+            tx.execute_batch(
+                "ALTER TABLE streams RENAME TO streams_legacy_v1;
+                 ALTER TABLE events RENAME TO events_legacy_v1;
+                 ALTER TABLE audit_records RENAME TO audit_records_legacy_v1;
+                 ALTER TABLE snapshots RENAME TO snapshots_legacy_v1;",
+            )?;
+        }
+        tx.execute_batch(SCHEMA_SQL)?;
+        if legacy_v1 {
+            tx.execute_batch(
+                "INSERT INTO streams (tenant_id, stream_id, stream_type, current_version, head_hash)
+                 SELECT tenant_id, stream_id, stream_type, current_version, head_hash FROM streams_legacy_v1;
+                 INSERT INTO events (tenant_id, stream_id, stream_version, event_id, event_type, schema_version, actor, recorded_at, command_id, policy_hash, previous_hash, content_bytes, envelope_bytes, event_hash)
+                 SELECT s.tenant_id, e.stream_id, e.stream_version, e.event_id, e.event_type, e.schema_version, e.actor, e.recorded_at, e.command_id, e.policy_hash, e.previous_hash, e.content_bytes, e.envelope_bytes, e.event_hash
+                 FROM events_legacy_v1 e JOIN streams_legacy_v1 s ON s.stream_id = e.stream_id;
+                 INSERT INTO audit_records (tenant_id, audit_id, stream_id, engine_id, sequence, decision_hash, command_hash, policy_hash, record_bytes, record_hash, previous_hash, recorded_at)
+                 SELECT COALESCE(s.tenant_id, ''), a.audit_id, a.stream_id, a.engine_id, a.sequence, a.decision_hash, a.command_hash, a.policy_hash, a.record_bytes, a.record_hash, a.previous_hash, a.recorded_at
+                 FROM audit_records_legacy_v1 a LEFT JOIN streams_legacy_v1 s ON s.stream_id = a.stream_id;
+                 INSERT INTO snapshots (tenant_id, stream_id, stream_version, state_schema_version, state_bytes, state_hash, head_event_hash, policy_interpreter_version)
+                 SELECT COALESCE(s.tenant_id, ''), sn.stream_id, sn.stream_version, sn.state_schema_version, sn.state_bytes, sn.state_hash, sn.head_event_hash, sn.policy_interpreter_version
+                 FROM snapshots_legacy_v1 sn LEFT JOIN streams_legacy_v1 s ON s.stream_id = sn.stream_id;
+                 DROP TABLE events_legacy_v1;
+                 DROP TABLE audit_records_legacy_v1;
+                 DROP TABLE snapshots_legacy_v1;
+                 DROP TABLE streams_legacy_v1;",
+            )?;
+        }
+        tx.execute_batch("PRAGMA user_version = 2;")?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -204,6 +249,7 @@ impl SqliteEventStore {
     #[allow(clippy::too_many_arguments)]
     pub fn save_snapshot(
         &self,
+        tenant: &TenantId,
         stream_id: &StreamId,
         version: StreamVersion,
         state_schema_version: u32,
@@ -217,8 +263,9 @@ impl SqliteEventStore {
             .lock()
             .map_err(|_| SqliteStoreError::Io(std::io::Error::other("lock poisoned")))?;
         conn.execute(
-            "INSERT OR REPLACE INTO snapshots (stream_id, stream_version, state_schema_version, state_bytes, state_hash, head_event_hash, policy_interpreter_version) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT OR REPLACE INTO snapshots (tenant_id, stream_id, stream_version, state_schema_version, state_bytes, state_hash, head_event_hash, policy_interpreter_version) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
+                tenant.as_str(),
                 stream_id.as_str(),
                 version.0 as i64,
                 state_schema_version as i64,
@@ -233,6 +280,7 @@ impl SqliteEventStore {
 
     pub fn load_snapshot(
         &self,
+        tenant: &TenantId,
         stream_id: &StreamId,
     ) -> Result<Option<SnapshotRow>, SqliteStoreError> {
         let conn = self
@@ -241,8 +289,8 @@ impl SqliteEventStore {
             .map_err(|_| SqliteStoreError::Io(std::io::Error::other("lock poisoned")))?;
         let row = conn
             .query_row(
-                "SELECT stream_version, state_bytes, state_hash, head_event_hash FROM snapshots WHERE stream_id = ?1 ORDER BY stream_version DESC LIMIT 1",
-                params![stream_id.as_str()],
+                "SELECT stream_version, state_bytes, state_hash, head_event_hash FROM snapshots WHERE tenant_id = ?1 AND stream_id = ?2 ORDER BY stream_version DESC LIMIT 1",
+                params![tenant.as_str(), stream_id.as_str()],
                 |row| {
                     Ok((
                         row.get::<_, i64>(0)?,
@@ -378,6 +426,9 @@ fn record_matches(receipt: &AppendReceipt, request: &AppendRequest) -> bool {
 }
 
 fn validate_request(tx: &Transaction<'_>, request: &AppendRequest) -> Result<(), AppendError> {
+    if request.tenant.as_str().trim().is_empty() {
+        return Err(AppendError::Other("tenant must not be empty".into()));
+    }
     if request.decision_hash == Hash256::ZERO {
         return Err(AppendError::Other(
             "decision hash must be a real non-zero commitment".into(),
@@ -410,8 +461,8 @@ fn validate_request(tx: &Transaction<'_>, request: &AppendRequest) -> Result<(),
 
     let current: Option<(i64, String)> = tx
         .query_row(
-            "SELECT current_version, head_hash FROM streams WHERE stream_id = ?1",
-            params![request.stream_id.as_str()],
+            "SELECT current_version, head_hash FROM streams WHERE tenant_id = ?1 AND stream_id = ?2",
+            params![request.tenant.as_str(), request.stream_id.as_str()],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()
@@ -433,8 +484,12 @@ fn validate_request(tx: &Transaction<'_>, request: &AppendRequest) -> Result<(),
         None
     } else {
         tx.query_row(
-            "SELECT event_id FROM events WHERE stream_id = ?1 AND stream_version = ?2",
-            params![request.stream_id.as_str(), current_version.0 as i64],
+            "SELECT event_id FROM events WHERE tenant_id = ?1 AND stream_id = ?2 AND stream_version = ?3",
+            params![
+                request.tenant.as_str(),
+                request.stream_id.as_str(),
+                current_version.0 as i64
+            ],
             |row| row.get::<_, String>(0),
         )
         .optional()
@@ -455,7 +510,7 @@ fn validate_request(tx: &Transaction<'_>, request: &AppendRequest) -> Result<(),
         {
             return Err(AppendError::InvalidChain);
         }
-        if !request.tenant.as_str().is_empty() && event.content.tenant != request.tenant {
+        if event.content.tenant != request.tenant {
             return Err(AppendError::InvalidChain);
         }
         verify_event_hash(event).map_err(|_| AppendError::InvalidChain)?;
@@ -493,8 +548,8 @@ fn validate_request(tx: &Transaction<'_>, request: &AppendRequest) -> Result<(),
         let bytes = serde_json::to_vec(record).map_err(|e| AppendError::Other(e.to_string()))?;
         if let Some(existing) = tx
             .query_row(
-                "SELECT record_bytes FROM audit_records WHERE audit_id = ?1",
-                params![record.audit_id.as_str()],
+                "SELECT record_bytes FROM audit_records WHERE tenant_id = ?1 AND audit_id = ?2",
+                params![request.tenant.as_str(), record.audit_id.as_str()],
                 |row| row.get::<_, Vec<u8>>(0),
             )
             .optional()
@@ -623,8 +678,8 @@ fn append_in_transaction(
 
     let current: Option<(i64, String)> = tx
         .query_row(
-            "SELECT current_version, head_hash FROM streams WHERE stream_id = ?1",
-            params![request.stream_id.as_str()],
+            "SELECT current_version, head_hash FROM streams WHERE tenant_id = ?1 AND stream_id = ?2",
+            params![request.tenant.as_str(), request.stream_id.as_str()],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()
@@ -661,11 +716,11 @@ fn append_in_transaction(
             .next()
             .unwrap_or("unknown");
         tx.execute(
-            "INSERT OR IGNORE INTO streams (stream_id, stream_type, tenant_id, current_version, head_hash) VALUES (?1, ?2, ?3, 0, ?4)",
+            "INSERT OR IGNORE INTO streams (tenant_id, stream_id, stream_type, current_version, head_hash) VALUES (?1, ?2, ?3, 0, ?4)",
             params![
+                request.tenant.as_str(),
                 request.stream_id.as_str(),
                 stream_type,
-                request.tenant.as_str(),
                 Hash256::ZERO.to_hex()
             ],
         )
@@ -682,8 +737,9 @@ fn append_in_transaction(
                 .map(|p| p.content_hash.to_hex())
                 .unwrap_or_default();
             tx.execute(
-                "INSERT INTO events (stream_id, stream_version, event_id, event_type, schema_version, actor, recorded_at, command_id, policy_hash, previous_hash, content_bytes, envelope_bytes, event_hash) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                "INSERT INTO events (tenant_id, stream_id, stream_version, event_id, event_type, schema_version, actor, recorded_at, command_id, policy_hash, previous_hash, content_bytes, envelope_bytes, event_hash) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
                 params![
+                    request.tenant.as_str(),
                     request.stream_id.as_str(),
                     event.stream_version().0 as i64,
                     event.content.event_id.as_str(),
@@ -702,10 +758,11 @@ fn append_in_transaction(
             .map_err(map_sqlite)?;
         }
         tx.execute(
-            "UPDATE streams SET current_version = ?1, head_hash = ?2 WHERE stream_id = ?3",
+            "UPDATE streams SET current_version = ?1, head_hash = ?2 WHERE tenant_id = ?3 AND stream_id = ?4",
             params![
                 last_version.0 as i64,
                 head_hash.to_hex(),
+                request.tenant.as_str(),
                 request.stream_id.as_str()
             ],
         )
@@ -718,8 +775,8 @@ fn append_in_transaction(
             serde_json::to_vec(record).map_err(|_| AppendError::Other("serialize".into()))?;
         let existing: Option<Vec<u8>> = tx
             .query_row(
-                "SELECT record_bytes FROM audit_records WHERE audit_id = ?1",
-                params![record.audit_id.as_str()],
+                "SELECT record_bytes FROM audit_records WHERE tenant_id = ?1 AND audit_id = ?2",
+                params![request.tenant.as_str(), record.audit_id.as_str()],
                 |row| row.get(0),
             )
             .optional()
@@ -729,8 +786,8 @@ fn append_in_transaction(
         }
         let last: Option<(i64, String)> = tx
             .query_row(
-                "SELECT sequence, record_hash FROM audit_records WHERE stream_id = ?1 ORDER BY sequence DESC LIMIT 1",
-                params![request.stream_id.as_str()],
+                "SELECT sequence, record_hash FROM audit_records WHERE tenant_id = ?1 AND stream_id = ?2 ORDER BY sequence DESC LIMIT 1",
+                params![request.tenant.as_str(), request.stream_id.as_str()],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()
@@ -749,8 +806,9 @@ fn append_in_transaction(
             .map(|p| p.content_hash.to_hex())
             .unwrap_or_default();
         tx.execute(
-            "INSERT INTO audit_records (audit_id, stream_id, engine_id, sequence, decision_hash, command_hash, policy_hash, record_bytes, record_hash, previous_hash, recorded_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            "INSERT INTO audit_records (tenant_id, audit_id, stream_id, engine_id, sequence, decision_hash, command_hash, policy_hash, record_bytes, record_hash, previous_hash, recorded_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
+                request.tenant.as_str(),
                 record.audit_id.as_str(),
                 request.stream_id.as_str(),
                 record.engine_id,
@@ -910,6 +968,7 @@ fn append_in_transaction(
 impl EventStore for SqliteEventStore {
     fn read_stream(
         &self,
+        tenant: &TenantId,
         stream_id: &StreamId,
         from: StreamVersion,
         limit: usize,
@@ -920,12 +979,17 @@ impl EventStore for SqliteEventStore {
             .map_err(|_| AppendError::StorageUnavailable)?;
         let mut stmt = conn
             .prepare(
-                "SELECT envelope_bytes FROM events WHERE stream_id = ?1 AND stream_version >= ?2 ORDER BY stream_version LIMIT ?3",
+                "SELECT envelope_bytes FROM events WHERE tenant_id = ?1 AND stream_id = ?2 AND stream_version >= ?3 ORDER BY stream_version LIMIT ?4",
             )
             .map_err(map_sqlite)?;
         let rows = stmt
             .query_map(
-                params![stream_id.as_str(), from.0 as i64, limit as i64],
+                params![
+                    tenant.as_str(),
+                    stream_id.as_str(),
+                    from.0 as i64,
+                    limit as i64
+                ],
                 |row| row.get::<_, Vec<u8>>(0),
             )
             .map_err(map_sqlite)?;
@@ -940,15 +1004,19 @@ impl EventStore for SqliteEventStore {
         Ok(out)
     }
 
-    fn head(&self, stream_id: &StreamId) -> Result<Option<StreamHead>, AppendError> {
+    fn head(
+        &self,
+        tenant: &TenantId,
+        stream_id: &StreamId,
+    ) -> Result<Option<StreamHead>, AppendError> {
         let conn = self
             .conn
             .lock()
             .map_err(|_| AppendError::StorageUnavailable)?;
         let row = conn
             .query_row(
-                "SELECT stream_id, current_version, head_hash FROM streams WHERE stream_id = ?1",
-                params![stream_id.as_str()],
+                "SELECT stream_id, current_version, head_hash FROM streams WHERE tenant_id = ?1 AND stream_id = ?2",
+                params![tenant.as_str(), stream_id.as_str()],
                 |row| {
                     Ok((
                         row.get::<_, String>(0)?,
@@ -1331,8 +1399,10 @@ mod tests {
     fn snapshot_roundtrip() {
         let store = SqliteEventStore::in_memory().unwrap();
         let stream = StreamId::task("t1");
+        let tenant = TenantId::from_verified("research");
         store
             .save_snapshot(
+                &tenant,
                 &stream,
                 StreamVersion(3),
                 1,
@@ -1342,7 +1412,7 @@ mod tests {
                 "v1",
             )
             .unwrap();
-        let (v, bytes, hash, head) = store.load_snapshot(&stream).unwrap().unwrap();
+        let (v, bytes, hash, head) = store.load_snapshot(&tenant, &stream).unwrap().unwrap();
         assert_eq!(v, StreamVersion(3));
         assert_eq!(bytes, b"state");
         assert_eq!(hash, Hash256::from_bytes([4; 32]));

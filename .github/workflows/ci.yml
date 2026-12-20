@@ -40,14 +40,14 @@ jobs:
         run: cargo test --workspace --all-targets
       - name: P0 adversarial suites (explicit)
         run: |
-          cargo test -p agentrsi-conformance --test p0_command_receipt --test p0_governance_parity --test p0_audit_fail_closed
+          cargo test -p agentrsi-conformance --test p0_command_receipt --test p0_governance_parity --test p0_audit_fail_closed --test p0_tenant_isolation
           cargo test -p agentrsi-cli --test p0_cli_fail_closed
       - name: Golden vectors and corpus
         run: cargo test -p agentrsi-conformance
       - name: SQLite store (atomicity, crash rollback, concurrency; both platforms)
         run: |
           cargo test --manifest-path crates/agentrsi-store-sqlite/Cargo.toml
-          cargo test --manifest-path crates/agentrsi-store-sqlite/Cargo.toml --test p0_store_contract --test p0_atomicity
+          cargo test --manifest-path crates/agentrsi-store-sqlite/Cargo.toml --test p0_store_contract --test p0_atomicity --test p0_tenant_isolation
       - name: PyO3 binding build from current commit (exports fixtures)
         run: cargo build -p agentrsi-py
       - name: PyO3 wheel build and import
@@ -57,7 +57,7 @@ jobs:
           python -m maturin build --manifest-path crates/agentrsi-py/Cargo.toml -o target/wheels
           WHEEL=$(ls target/wheels/agentrsi_py-*.whl | head -1)
           python -m pip install --no-index --no-deps "$WHEEL"
-          python -c "import agentrsi_py as k; assert hasattr(k, 'KernelSession'); print('wheel import', k.__version__, k.__file__)"
+          python -c "import agentrsi_py as k; assert hasattr(k, 'KernelSession') and getattr(k, 'KERNEL_CONTRACT_VERSION', None); print('wheel import', k.__version__, k.KERNEL_CONTRACT_VERSION, k.__file__)"
       - name: PyO3 import + existing pytest through freshly built binding
         shell: bash
         run: |
@@ -102,7 +102,25 @@ jobs:
           # Rust-authored multi-event stream: policy + explicit legacy mode
           "$BIN" audit verify --store evidence/kernel_stream_v2.jsonl --policy evidence/kernel_policy.json --mode hash_only
           "$BIN" audit replay --stream task:runbook-v2 --policy evidence/kernel_policy.json --mode hash_only < evidence/kernel_stream_v2.jsonl
-          "$BIN" audit diff --stream task:runbook-v2 --snapshot evidence/kernel_snapshot.json < evidence/kernel_stream_v2.jsonl
+          "$BIN" audit diff --stream task:runbook-v2 --snapshot evidence/kernel_snapshot.json --policy evidence/kernel_policy.json --mode hash_only < evidence/kernel_stream_v2.jsonl
+          # Mixed valid + malformed JSONL: exit 1 and stdout must never contain a pass line
+          { cat evidence/kernel_stream_v2.jsonl; printf '{"broken":\n'; } > mixed_verify.jsonl
+          if "$BIN" audit verify --store mixed_verify.jsonl --policy evidence/kernel_policy.json --mode hash_only > mixed_out.jsonl; then
+            echo "expected mixed verify to fail" >&2
+            exit 1
+          fi
+          if grep -q '"status":"pass"' mixed_out.jsonl; then
+            echo "mixed verify printed pass before failing" >&2
+            exit 1
+          fi
+          # Reordered stream: diff must run real L1 chain/semantic verification (last hash unchanged) and fail
+          python -c "l=[x for x in open('evidence/kernel_stream_v2.jsonl') if x.strip()]; l[0],l[1]=l[1],l[0]; open('swapped.jsonl','w').write(''.join(l))"
+          if "$BIN" audit diff --stream task:runbook-v2 --snapshot evidence/kernel_snapshot.json --policy evidence/kernel_policy.json --mode hash_only < swapped.jsonl > swapped_out.json; then
+            echo "expected reordered diff to fail" >&2
+            exit 1
+          fi
+          grep -q '"consistent":false' swapped_out.json
+          grep -q 'stream_verification_failed' swapped_out.json
           # Full mode on unsigned fixtures must fail closed (missing_evidence)
           if "$BIN" audit verify --store evidence/kernel_stream_v2.jsonl --policy evidence/kernel_policy.json >/dev/null; then
             echo "expected missing_evidence in full mode without signatures" >&2

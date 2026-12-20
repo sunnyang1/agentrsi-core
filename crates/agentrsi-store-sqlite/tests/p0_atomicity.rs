@@ -95,10 +95,18 @@ fn ar_tx_01_every_table_failure_rolls_back_the_whole_commit() {
 
         // Nothing from this attempt is observable through the store API.
         assert!(store
-            .read_stream(&stream, StreamVersion::ZERO, 100)
+            .read_stream(
+                &TenantId::from_verified("research"),
+                &stream,
+                StreamVersion::ZERO,
+                100
+            )
             .unwrap()
             .is_empty());
-        assert!(store.head(&stream).unwrap().is_none());
+        assert!(store
+            .head(&TenantId::from_verified("research"), &stream)
+            .unwrap()
+            .is_none());
         let tenant = TenantId::from_verified("research");
         let command_id = CommandId::from_verified(&cmd);
         assert!(store.command_record(&tenant, &command_id).is_none());
@@ -165,13 +173,22 @@ fn ar_tx_01_every_table_failure_rolls_back_the_whole_commit() {
     assert!(!receipt.replay_from_cache);
     assert_eq!(
         store
-            .read_stream(&stream, StreamVersion::ZERO, 100)
+            .read_stream(
+                &TenantId::from_verified("research"),
+                &stream,
+                StreamVersion::ZERO,
+                100
+            )
             .unwrap()
             .len(),
         1
     );
     assert_eq!(
-        store.head(&stream).unwrap().unwrap().version,
+        store
+            .head(&TenantId::from_verified("research"), &stream)
+            .unwrap()
+            .unwrap()
+            .version,
         StreamVersion(1)
     );
     assert_eq!(store.audit_records().len(), 1);
@@ -205,11 +222,20 @@ fn ar_tx_02_reopen_persists_receipt_evidence_audit_outbox_and_resource() {
     assert!(!receipt.replay_from_cache);
 
     let events = reopened
-        .read_stream(&stream, StreamVersion::ZERO, 100)
+        .read_stream(
+            &TenantId::from_verified("research"),
+            &stream,
+            StreamVersion::ZERO,
+            100,
+        )
         .unwrap();
     assert_eq!(events.len(), 1);
     assert_eq!(
-        reopened.head(&stream).unwrap().unwrap().head_hash,
+        reopened
+            .head(&TenantId::from_verified("research"), &stream)
+            .unwrap()
+            .unwrap()
+            .head_hash,
         events[0].hash
     );
     let evidence = reopened.decision_evidence(&tenant, &command_id).unwrap();
@@ -279,7 +305,12 @@ fn ar_tx_02_reopen_persists_receipt_evidence_audit_outbox_and_resource() {
     assert_eq!(again.pending_outbox_count().unwrap(), 0);
     assert_eq!(
         again
-            .read_stream(&stream, StreamVersion::ZERO, 100)
+            .read_stream(
+                &TenantId::from_verified("research"),
+                &stream,
+                StreamVersion::ZERO,
+                100
+            )
             .unwrap()
             .len(),
         1
@@ -317,13 +348,22 @@ fn ar_tx_03_concurrent_appenders_serialize_and_duplicates_replay() {
     ));
     assert_eq!(
         store
-            .read_stream(&stream, StreamVersion::ZERO, 100)
+            .read_stream(
+                &TenantId::from_verified("research"),
+                &stream,
+                StreamVersion::ZERO,
+                100
+            )
             .unwrap()
             .len(),
         1
     );
     assert_eq!(
-        store.head(&stream).unwrap().unwrap().version,
+        store
+            .head(&TenantId::from_verified("research"), &stream)
+            .unwrap()
+            .unwrap()
+            .version,
         StreamVersion(1)
     );
 
@@ -352,7 +392,12 @@ fn ar_tx_03_concurrent_appenders_serialize_and_duplicates_replay() {
     assert!(results.iter().any(|r| r.replay_from_cache));
     assert_eq!(
         store
-            .read_stream(&dup_stream, StreamVersion::ZERO, 100)
+            .read_stream(
+                &TenantId::from_verified("research"),
+                &dup_stream,
+                StreamVersion::ZERO,
+                100
+            )
             .unwrap()
             .len(),
         1
@@ -400,9 +445,17 @@ fn ar_tx_04_rejected_commands_do_not_create_streams_or_heads() {
     assert_eq!(receipt.decision_hash, req.decision_hash);
     assert_ne!(receipt.decision_hash, Hash256::ZERO);
 
-    assert!(store.head(&stream).unwrap().is_none());
     assert!(store
-        .read_stream(&stream, StreamVersion::ZERO, 100)
+        .head(&TenantId::from_verified("research"), &stream)
+        .unwrap()
+        .is_none());
+    assert!(store
+        .read_stream(
+            &TenantId::from_verified("research"),
+            &stream,
+            StreamVersion::ZERO,
+            100
+        )
         .unwrap()
         .is_empty());
     let conn = Connection::open(&path).unwrap();
@@ -428,7 +481,10 @@ fn ar_tx_04_rejected_commands_do_not_create_streams_or_heads() {
         AppendError::DuplicateCommandDifferentPayload
     ));
     assert_eq!(store.audit_records().len(), 1);
-    assert!(store.head(&stream).unwrap().is_none());
+    assert!(store
+        .head(&TenantId::from_verified("research"), &stream)
+        .unwrap()
+        .is_none());
 
     // A failing accepted request (bad chain) leaves no command/audit trace.
     let s2 = StreamId::task("tx04-bad");
@@ -482,11 +538,26 @@ fn ar_tx_05_outbox_is_committed_with_events_and_publish_lifecycle_is_idempotent(
         "cmd-outbox-2",
         claimed_payload("worker"),
         Some((
-            store.read_stream(&stream, StreamVersion::ZERO, 10).unwrap()[0]
+            store
+                .read_stream(
+                    &TenantId::from_verified("research"),
+                    &stream,
+                    StreamVersion::ZERO,
+                    10,
+                )
+                .unwrap()[0]
                 .content
                 .event_id
                 .clone(),
-            store.read_stream(&stream, StreamVersion::ZERO, 10).unwrap()[0].hash,
+            store
+                .read_stream(
+                    &TenantId::from_verified("research"),
+                    &stream,
+                    StreamVersion::ZERO,
+                    10,
+                )
+                .unwrap()[0]
+                .hash,
         )),
     );
     let mut req2 = accepted_request(&stream, "research", "worker", "cmd-outbox-2", 1, vec![e2]);
@@ -513,7 +584,15 @@ fn ar_tx_06_audit_chain_is_per_stream_survives_rollback_and_never_restarts() {
     store.append(req_a1).unwrap();
     let req_b1 = full_request(&b, "cmd-b1", "audit-b1");
     store.append(req_b1).unwrap();
-    let ev_a1 = store.read_stream(&a, StreamVersion::ZERO, 10).unwrap()[0].clone();
+    let ev_a1 = store
+        .read_stream(
+            &TenantId::from_verified("research"),
+            &a,
+            StreamVersion::ZERO,
+            10,
+        )
+        .unwrap()[0]
+        .clone();
     let ev_a2 = event(
         &a,
         2,

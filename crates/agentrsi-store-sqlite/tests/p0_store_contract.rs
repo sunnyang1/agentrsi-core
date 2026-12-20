@@ -54,17 +54,39 @@ fn ar_st_01_read_stream_semantics_are_identical() {
     let other = StreamId::task("st-01-missing");
     for store in [&mem as &dyn EventStore, &sqlite as &dyn EventStore] {
         assert_eq!(
-            store.read_stream(&stream, StreamVersion::ZERO, 10).unwrap(),
+            store
+                .read_stream(
+                    &TenantId::from_verified("research"),
+                    &stream,
+                    StreamVersion::ZERO,
+                    10
+                )
+                .unwrap(),
             vec![]
         );
         assert_eq!(
-            store.read_stream(&other, StreamVersion::ZERO, 10).unwrap(),
+            store
+                .read_stream(
+                    &TenantId::from_verified("research"),
+                    &other,
+                    StreamVersion::ZERO,
+                    10
+                )
+                .unwrap(),
             vec![]
         );
     }
     append_created(&mem, &stream, "cmd-read-1");
     append_created(&sqlite, &stream, "cmd-read-1");
-    let e1 = mem.read_stream(&stream, StreamVersion::ZERO, 10).unwrap()[0].clone();
+    let e1 = mem
+        .read_stream(
+            &TenantId::from_verified("research"),
+            &stream,
+            StreamVersion::ZERO,
+            10,
+        )
+        .unwrap()[0]
+        .clone();
     let claim = event(
         &stream,
         2,
@@ -85,26 +107,70 @@ fn ar_st_01_read_stream_semantics_are_identical() {
             .unwrap();
     }
     for store in [&mem as &dyn EventStore, &sqlite as &dyn EventStore] {
-        let all = store.read_stream(&stream, StreamVersion::ZERO, 10).unwrap();
+        let all = store
+            .read_stream(
+                &TenantId::from_verified("research"),
+                &stream,
+                StreamVersion::ZERO,
+                10,
+            )
+            .unwrap();
         assert_eq!(all.len(), 2);
         assert_eq!(all[0].stream_version(), StreamVersion(1));
         assert_eq!(all[1].stream_version(), StreamVersion(2));
-        let from2 = store.read_stream(&stream, StreamVersion(2), 10).unwrap();
+        let from2 = store
+            .read_stream(
+                &TenantId::from_verified("research"),
+                &stream,
+                StreamVersion(2),
+                10,
+            )
+            .unwrap();
         assert_eq!(from2.len(), 1);
         assert_eq!(from2[0].stream_version(), StreamVersion(2));
-        let past = store.read_stream(&stream, StreamVersion(99), 10).unwrap();
+        let past = store
+            .read_stream(
+                &TenantId::from_verified("research"),
+                &stream,
+                StreamVersion(99),
+                10,
+            )
+            .unwrap();
         assert!(past.is_empty());
-        let limited = store.read_stream(&stream, StreamVersion::ZERO, 1).unwrap();
+        let limited = store
+            .read_stream(
+                &TenantId::from_verified("research"),
+                &stream,
+                StreamVersion::ZERO,
+                1,
+            )
+            .unwrap();
         assert_eq!(limited.len(), 1);
         assert!(store
-            .read_stream(&other, StreamVersion::ZERO, 10)
+            .read_stream(
+                &TenantId::from_verified("research"),
+                &other,
+                StreamVersion::ZERO,
+                10
+            )
             .unwrap()
             .is_empty());
     }
     assert_eq!(
-        mem.read_stream(&stream, StreamVersion::ZERO, 10).unwrap(),
+        mem.read_stream(
+            &TenantId::from_verified("research"),
+            &stream,
+            StreamVersion::ZERO,
+            10
+        )
+        .unwrap(),
         sqlite
-            .read_stream(&stream, StreamVersion::ZERO, 10)
+            .read_stream(
+                &TenantId::from_verified("research"),
+                &stream,
+                StreamVersion::ZERO,
+                10
+            )
             .unwrap()
     );
 }
@@ -127,9 +193,17 @@ fn ar_st_02_invalid_requests_are_rejected_without_partial_state() {
             vec![valid.clone()],
         );
         assert!(store.append(base).is_ok());
-        let head = store.head(&stream).unwrap().unwrap();
+        let head = store
+            .head(&TenantId::from_verified("research"), &stream)
+            .unwrap()
+            .unwrap();
         let len = store
-            .read_stream(&stream, StreamVersion::ZERO, 100)
+            .read_stream(
+                &TenantId::from_verified("research"),
+                &stream,
+                StreamVersion::ZERO,
+                100,
+            )
             .unwrap()
             .len();
 
@@ -289,10 +363,17 @@ fn ar_st_02_invalid_requests_are_rejected_without_partial_state() {
 
         for (name, request) in bad_cases {
             let before_len = store
-                .read_stream(&request.stream_id, StreamVersion::ZERO, 100)
+                .read_stream(
+                    &TenantId::from_verified("research"),
+                    &request.stream_id,
+                    StreamVersion::ZERO,
+                    100,
+                )
                 .unwrap()
                 .len();
-            let before_head = store.head(&request.stream_id).unwrap();
+            let before_head = store
+                .head(&TenantId::from_verified("research"), &request.stream_id)
+                .unwrap();
             let err = store
                 .append(request.clone())
                 .expect_err(&format!("{label}: {name} must be rejected"));
@@ -308,14 +389,21 @@ fn ar_st_02_invalid_requests_are_rejected_without_partial_state() {
             );
             assert_eq!(
                 store
-                    .read_stream(&request.stream_id, StreamVersion::ZERO, 100)
+                    .read_stream(
+                        &TenantId::from_verified("research"),
+                        &request.stream_id,
+                        StreamVersion::ZERO,
+                        100
+                    )
                     .unwrap()
                     .len(),
                 before_len,
                 "{label}: {name} appended events"
             );
             assert_eq!(
-                store.head(&request.stream_id).unwrap(),
+                store
+                    .head(&TenantId::from_verified("research"), &request.stream_id)
+                    .unwrap(),
                 before_head,
                 "{label}: {name} moved head"
             );
@@ -329,12 +417,23 @@ fn ar_st_02_invalid_requests_are_rejected_without_partial_state() {
         // Base stream untouched by all rejected requests.
         assert_eq!(
             store
-                .read_stream(&stream, StreamVersion::ZERO, 100)
+                .read_stream(
+                    &TenantId::from_verified("research"),
+                    &stream,
+                    StreamVersion::ZERO,
+                    100
+                )
                 .unwrap()
                 .len(),
             len
         );
-        assert_eq!(store.head(&stream).unwrap().unwrap(), head);
+        assert_eq!(
+            store
+                .head(&TenantId::from_verified("research"), &stream)
+                .unwrap()
+                .unwrap(),
+            head
+        );
     }
 }
 
@@ -379,7 +478,12 @@ fn ar_st_03_record_id_collisions_are_idempotent_or_explicit_conflict() {
         assert_eq!(store.outbox().len(), 1);
         assert_eq!(
             store
-                .read_stream(&stream, StreamVersion::ZERO, 100)
+                .read_stream(
+                    &TenantId::from_verified("research"),
+                    &stream,
+                    StreamVersion::ZERO,
+                    100
+                )
                 .unwrap()
                 .len(),
             2
@@ -402,7 +506,12 @@ fn ar_st_03_record_id_collisions_are_idempotent_or_explicit_conflict() {
         assert!(matches!(err, AppendError::Conflict(_)), "{label}: {err:?}");
         assert_eq!(
             store
-                .read_stream(&stream, StreamVersion::ZERO, 100)
+                .read_stream(
+                    &TenantId::from_verified("research"),
+                    &stream,
+                    StreamVersion::ZERO,
+                    100
+                )
                 .unwrap()
                 .len(),
             2
@@ -430,7 +539,12 @@ fn ar_st_03_record_id_collisions_are_idempotent_or_explicit_conflict() {
         assert!(matches!(err, AppendError::Conflict(_)), "{label}: {err:?}");
         assert_eq!(
             store
-                .read_stream(&stream, StreamVersion::ZERO, 100)
+                .read_stream(
+                    &TenantId::from_verified("research"),
+                    &stream,
+                    StreamVersion::ZERO,
+                    100
+                )
                 .unwrap()
                 .len(),
             2
@@ -458,7 +572,12 @@ fn ar_st_03_record_id_collisions_are_idempotent_or_explicit_conflict() {
         assert!(matches!(err, AppendError::Conflict(_)), "{label}: {err:?}");
         assert_eq!(
             store
-                .read_stream(&stream, StreamVersion::ZERO, 100)
+                .read_stream(
+                    &TenantId::from_verified("research"),
+                    &stream,
+                    StreamVersion::ZERO,
+                    100
+                )
                 .unwrap()
                 .len(),
             2
@@ -515,7 +634,10 @@ fn ar_st_04_command_record_evidence_and_audit_chain_are_complete() {
         assert!(replay.replay_from_cache);
         assert_eq!(replay.decision_hash, receipt.decision_hash);
         assert_eq!(store.audit_records().len(), 1);
-        assert!(store.head(&stream).unwrap().is_none());
+        assert!(store
+            .head(&TenantId::from_verified("research"), &stream)
+            .unwrap()
+            .is_none());
 
         // Different payload under the same command id is a duplicate error.
         let mut different = req.clone();

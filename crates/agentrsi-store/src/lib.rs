@@ -20,16 +20,23 @@ use thiserror::Error;
 
 /// Storage abstraction. Kept synchronous: async belongs to service adapters.
 pub trait EventStore: Send + Sync {
-    /// Events with `stream_version >= from`, up to `limit`, in version order.
-    /// A missing stream or a `from` past the head yields an empty vector.
+    /// Events with `stream_version >= from`, up to `limit`, in version order,
+    /// inside the `(tenant, stream_id)` namespace. A stream owned by another
+    /// tenant is indistinguishable from a missing stream.
     fn read_stream(
         &self,
+        tenant: &TenantId,
         stream_id: &StreamId,
         from: StreamVersion,
         limit: usize,
     ) -> Result<Vec<EventEnvelope>, AppendError>;
 
-    fn head(&self, stream_id: &StreamId) -> Result<Option<StreamHead>, AppendError>;
+    /// Head of `(tenant, stream_id)` only; never returns another tenant's head.
+    fn head(
+        &self,
+        tenant: &TenantId,
+        stream_id: &StreamId,
+    ) -> Result<Option<StreamHead>, AppendError>;
 
     fn append(&self, request: AppendRequest) -> Result<AppendReceipt, AppendError>;
 
@@ -56,12 +63,14 @@ pub enum StoreInitError {
 
 #[derive(Default)]
 struct StoreInner {
-    streams: BTreeMap<StreamId, Vec<EventEnvelope>>,
-    heads: BTreeMap<StreamId, StreamHead>,
+    // Streams and heads are keyed by the composite (tenant, stream_id)
+    // namespace; audit bytes are keyed by (tenant, audit_id).
+    streams: BTreeMap<(TenantId, StreamId), Vec<EventEnvelope>>,
+    heads: BTreeMap<(TenantId, StreamId), StreamHead>,
     commands: HashMap<(TenantId, CommandId), AppendReceipt>,
     decision_evidence: HashMap<(TenantId, CommandId), Vec<u8>>,
     audit: Vec<AuditRecord>,
-    audit_bytes: HashMap<String, Vec<u8>>,
+    audit_bytes: HashMap<(TenantId, String), Vec<u8>>,
     outbox: Vec<OutboxMessage>,
     outbox_bytes: HashMap<String, Vec<u8>>,
     resources: BTreeMap<String, ResourceState>,
@@ -77,11 +86,16 @@ impl InMemoryEventStore {
         Self::default()
     }
 
-    /// Number of events currently stored in a stream (test helper).
-    pub fn stream_len(&self, stream_id: &StreamId) -> usize {
+    /// Number of events currently stored for `(tenant, stream_id)` (test helper).
+    pub fn stream_len(&self, tenant: &TenantId, stream_id: &StreamId) -> usize {
         self.inner
             .read()
-            .map(|inner| inner.streams.get(stream_id).map_or(0, Vec::len))
+            .map(|inner| {
+                inner
+                    .streams
+                    .get(&(tenant.clone(), stream_id.clone()))
+                    .map_or(0, Vec::len)
+            })
             .unwrap_or(0)
     }
 
@@ -97,12 +111,13 @@ impl InMemoryEventStore {
     }
 }
 
-fn check_unique(
-    bytes: &HashMap<String, Vec<u8>>,
+fn check_unique<K: Eq + std::hash::Hash>(
+    bytes: &HashMap<K, Vec<u8>>,
+    key: &K,
     id: &str,
     new_bytes: &[u8],
 ) -> Result<bool, AppendError> {
-    match bytes.get(id) {
+    match bytes.get(key) {
         None => Ok(true),
         Some(existing) if existing.as_slice() == new_bytes => Ok(false),
         Some(_) => Err(AppendError::Conflict(format!(
@@ -112,6 +127,9 @@ fn check_unique(
 }
 
 fn validate_request(inner: &StoreInner, request: &AppendRequest) -> Result<(), AppendError> {
+    if request.tenant.as_str().trim().is_empty() {
+        return Err(AppendError::Other("tenant must not be empty".into()));
+    }
     if request.decision_hash == Hash256::ZERO {
         return Err(AppendError::Other(
             "decision hash must be a real non-zero commitment".into(),
@@ -142,7 +160,8 @@ fn validate_request(inner: &StoreInner, request: &AppendRequest) -> Result<(), A
         }
     }
 
-    let existing_head = inner.heads.get(&request.stream_id);
+    let stream_key = (request.tenant.clone(), request.stream_id.clone());
+    let existing_head = inner.heads.get(&stream_key);
     let current_version = existing_head.map_or(StreamVersion::ZERO, |h| h.version);
     if current_version != request.expected_version {
         return Err(AppendError::VersionConflict {
@@ -157,7 +176,7 @@ fn validate_request(inner: &StoreInner, request: &AppendRequest) -> Result<(), A
     } else {
         inner
             .streams
-            .get(&request.stream_id)
+            .get(&stream_key)
             .and_then(|events| events.last())
             .map(|e| e.content.event_id.clone())
     };
@@ -172,7 +191,7 @@ fn validate_request(inner: &StoreInner, request: &AppendRequest) -> Result<(), A
         if event.content.event_type != event.content.payload.event_type() {
             return Err(AppendError::InvalidChain);
         }
-        if !request.tenant.as_str().is_empty() && event.content.tenant != request.tenant {
+        if event.content.tenant != request.tenant {
             return Err(AppendError::InvalidChain);
         }
         if event.content.command_id != request.command_id {
@@ -213,7 +232,8 @@ fn validate_request(inner: &StoreInner, request: &AppendRequest) -> Result<(), A
         }
         let bytes = serde_json::to_vec(record).map_err(|e| AppendError::Other(e.to_string()))?;
         let id = record.audit_id.to_string();
-        check_unique(&inner.audit_bytes, id.as_str(), &bytes)?;
+        let audit_key = (request.tenant.clone(), id.clone());
+        check_unique(&inner.audit_bytes, &audit_key, id.as_str(), &bytes)?;
         if let Some(pending) = pending_audit.get(&id) {
             if pending != &bytes {
                 return Err(AppendError::Conflict(format!(
@@ -231,7 +251,7 @@ fn validate_request(inner: &StoreInner, request: &AppendRequest) -> Result<(), A
         }
         let bytes = serde_json::to_vec(message).map_err(|e| AppendError::Other(e.to_string()))?;
         let id = message.message_id.to_string();
-        check_unique(&inner.outbox_bytes, id.as_str(), &bytes)?;
+        check_unique(&inner.outbox_bytes, &id, id.as_str(), &bytes)?;
         if let Some(pending) = pending_outbox.get(&id) {
             if pending != &bytes {
                 return Err(AppendError::Conflict(format!(
@@ -268,6 +288,7 @@ fn validate_request(inner: &StoreInner, request: &AppendRequest) -> Result<(), A
 impl EventStore for InMemoryEventStore {
     fn read_stream(
         &self,
+        tenant: &TenantId,
         stream_id: &StreamId,
         from: StreamVersion,
         limit: usize,
@@ -276,7 +297,7 @@ impl EventStore for InMemoryEventStore {
             .inner
             .read()
             .map_err(|_| AppendError::StorageUnavailable)?;
-        let Some(events) = inner.streams.get(stream_id) else {
+        let Some(events) = inner.streams.get(&(tenant.clone(), stream_id.clone())) else {
             return Ok(Vec::new());
         };
         Ok(events
@@ -287,12 +308,19 @@ impl EventStore for InMemoryEventStore {
             .collect())
     }
 
-    fn head(&self, stream_id: &StreamId) -> Result<Option<StreamHead>, AppendError> {
+    fn head(
+        &self,
+        tenant: &TenantId,
+        stream_id: &StreamId,
+    ) -> Result<Option<StreamHead>, AppendError> {
         let inner = self
             .inner
             .read()
             .map_err(|_| AppendError::StorageUnavailable)?;
-        Ok(inner.heads.get(stream_id).cloned())
+        Ok(inner
+            .heads
+            .get(&(tenant.clone(), stream_id.clone()))
+            .cloned())
     }
 
     fn append(&self, request: AppendRequest) -> Result<AppendReceipt, AppendError> {
@@ -333,12 +361,13 @@ impl EventStore for InMemoryEventStore {
             .map(|e| e.stream_version())
             .unwrap_or(request.expected_version);
         let final_version = last_version;
+        let stream_key = (request.tenant.clone(), request.stream_id.clone());
         let head_hash = if let Some(last) = request.events.last() {
             last.hash
         } else {
             inner
                 .heads
-                .get(&request.stream_id)
+                .get(&stream_key)
                 .map_or(Hash256::ZERO, |h| h.head_hash)
         };
 
@@ -346,10 +375,10 @@ impl EventStore for InMemoryEventStore {
         let bytes = serde_json::to_vec(&request.decision_evidence)
             .map_err(|e| AppendError::Other(e.to_string()))?;
         if !request.events.is_empty() {
-            let events = inner.streams.entry(request.stream_id.clone()).or_default();
+            let events = inner.streams.entry(stream_key.clone()).or_default();
             events.extend(request.events.iter().cloned());
             inner.heads.insert(
-                request.stream_id.clone(),
+                stream_key,
                 StreamHead {
                     stream_id: request.stream_id.clone(),
                     version: final_version,
@@ -360,8 +389,8 @@ impl EventStore for InMemoryEventStore {
         for record in &request.audit_records {
             let bytes =
                 serde_json::to_vec(record).map_err(|e| AppendError::Other(e.to_string()))?;
-            let id = record.audit_id.to_string();
-            let inserted = match inner.audit_bytes.entry(id) {
+            let key = (request.tenant.clone(), record.audit_id.to_string());
+            let inserted = match inner.audit_bytes.entry(key) {
                 std::collections::hash_map::Entry::Vacant(entry) => {
                     entry.insert(bytes);
                     true
@@ -556,7 +585,11 @@ mod tests {
             "cmd-2",
             Some((
                 EventId::from_verified(format!("evt-{stream}-1")),
-                store.head(&stream).unwrap().unwrap().head_hash,
+                store
+                    .head(&TenantId::from_verified("research"), &stream)
+                    .unwrap()
+                    .unwrap()
+                    .head_hash,
             )),
         );
         // Needs a non-TaskCreated payload at v2; use a claimed event instead.
@@ -583,7 +616,10 @@ mod tests {
         assert!(second.replay_from_cache);
         second.replay_from_cache = false;
         assert_eq!(first, second);
-        assert_eq!(store.stream_len(&stream), 1);
+        assert_eq!(
+            store.stream_len(&TenantId::from_verified("research"), &stream),
+            1
+        );
         assert!(store
             .command_record(
                 &TenantId::from_verified("research"),
@@ -630,14 +666,31 @@ mod tests {
         bad.expected_version = StreamVersion(1);
         bad.events = vec![bad_event];
         assert!(store.append(bad).is_err());
-        assert_eq!(store.stream_len(&stream), 1);
         assert_eq!(
-            store.head(&stream).unwrap().unwrap().version,
+            store.stream_len(&TenantId::from_verified("research"), &stream),
+            1
+        );
+        assert_eq!(
+            store
+                .head(&TenantId::from_verified("research"), &stream)
+                .unwrap()
+                .unwrap()
+                .version,
             StreamVersion(1)
         );
 
-        let head = store.head(&stream).unwrap().unwrap();
-        let last = store.read_stream(&stream, StreamVersion(1), 1).unwrap();
+        let head = store
+            .head(&TenantId::from_verified("research"), &stream)
+            .unwrap()
+            .unwrap();
+        let last = store
+            .read_stream(
+                &TenantId::from_verified("research"),
+                &stream,
+                StreamVersion(1),
+                1,
+            )
+            .unwrap();
         let prev_id = last.last().unwrap().content.event_id.clone();
         let mut good_event = envelope(&stream, 2, "cmd-2", Some((prev_id, head.head_hash)));
         good_event.content.payload = EventPayload::TaskClaimed(TaskClaimedV1 {
@@ -650,7 +703,10 @@ mod tests {
         retry.expected_version = StreamVersion(1);
         retry.events = vec![good_event];
         assert!(store.append(retry).is_ok());
-        assert_eq!(store.stream_len(&stream), 2);
+        assert_eq!(
+            store.stream_len(&TenantId::from_verified("research"), &stream),
+            2
+        );
     }
 
     #[test]
@@ -673,6 +729,9 @@ mod tests {
             .filter(|ok| *ok)
             .count();
         assert_eq!(successes, 1);
-        assert_eq!(store.stream_len(&stream), 1);
+        assert_eq!(
+            store.stream_len(&TenantId::from_verified("research"), &stream),
+            1
+        );
     }
 }
