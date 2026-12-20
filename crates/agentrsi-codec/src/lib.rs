@@ -18,6 +18,10 @@ pub const CHECKPOINT_DOMAIN_V2: &[u8] = b"AgentRSI/checkpoint/v2\0";
 pub const SNAPSHOT_DOMAIN_V2: &[u8] = b"AgentRSI/snapshot/v2\0";
 pub const TRANSPARENCY_ENTRY_DOMAIN_V2: &[u8] = b"AgentRSI/transparency-entry/v2\0";
 pub const TRANSPARENCY_TREE_HEAD_DOMAIN_V2: &[u8] = b"AgentRSI/transparency-tree-head/v2\0";
+/// Supply-chain release manifest domain (ADR-015). Distinct from event,
+/// snapshot, checkpoint and transparency domains so no signature is
+/// interchangeable between them.
+pub const RELEASE_MANIFEST_DOMAIN_V1: &[u8] = b"AgentRSI/release-manifest/v1\0";
 
 pub const LEGACY_CANON_VERSION: &str = "1.0";
 

@@ -1,0 +1,10 @@
+{
+  "domain": "AgentRSI/release-manifest/v1",
+  "keys": [
+    {
+      "key_id": "release-drill",
+      "public_key_hex": "6d44f939f829d43598bcdedda90de01db69faa50caa33e8c6c328a4b900d4dac"
+    }
+  ],
+  "schema_version": 1
+}

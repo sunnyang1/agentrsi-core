@@ -10,6 +10,8 @@ use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 
+pub mod release_manifest;
+
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum CryptoError {
     #[error("invalid signature encoding: {0}")]
@@ -330,7 +332,7 @@ impl MerkleTree {
         let mut siblings = Vec::new();
         let mut idx = index;
         for level in &self.levels[..self.levels.len() - 1] {
-            if idx % 2 == 0 {
+            if idx.is_multiple_of(2) {
                 let sibling_idx = idx + 1;
                 if sibling_idx < level.len() {
                     siblings.push((level[sibling_idx], MerkleSide::Right));

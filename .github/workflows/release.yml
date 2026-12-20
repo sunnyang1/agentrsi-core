@@ -1,0 +1,128 @@
+name: agentrsi-core release
+
+# Signed, attested release pipeline (ADR-015). Runs only on version tags.
+# Required repository secret: RELEASE_SIGNING_KEY_HEX (32-byte Ed25519 seed,
+# hex). The workflow fails closed if the secret is missing.
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            artifact: agentrsi-linux-x86_64
+            binary: agentrsi
+          - os: windows-latest
+            artifact: agentrsi-windows-x86_64
+            binary: agentrsi.exe
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Verify committed SBOM matches lockfiles
+        run: python golden/generate_sbom.py --check
+      - name: Build release CLI
+        run: cargo build --release -p agentrsi-cli
+      - name: Stage binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp "target/release/${{ matrix.binary }}" "dist/${{ matrix.artifact }}"
+      - name: Upload staged binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/${{ matrix.artifact }}
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Download staged binaries
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Build SHA256SUMS, SBOM copy and release manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum agentrsi-linux-x86_64 agentrsi-windows-x86_64 > SHA256SUMS
+          cp ../evidence/sbom.cdx.json sbom.cdx.json
+          cd ..
+          python3 golden/build_release_manifest.py \
+            --dist dist --tag "${GITHUB_REF_NAME}" --out dist/release_manifest.json
+      - name: Sign and verify release manifest (fail closed on missing key)
+        shell: bash
+        env:
+          RELEASE_SIGNING_KEY_HEX: ${{ secrets.RELEASE_SIGNING_KEY_HEX }}
+        run: |
+          set -euo pipefail
+          if [ -z "${RELEASE_SIGNING_KEY_HEX}" ]; then
+            echo "::error::RELEASE_SIGNING_KEY_HEX secret is not configured; refusing unsigned release" >&2
+            exit 1
+          fi
+          cargo build --release -p agentrsi-crypto --example release_manifest
+          BIN="target/release/examples/release_manifest"
+          [ -x "$BIN.exe" ] && BIN="$BIN.exe"
+          "$BIN" sign --key-seed-hex "$RELEASE_SIGNING_KEY_HEX" --key-id release-1 \
+            --manifest dist/release_manifest.json --out dist/release_manifest.sig.json
+          "$BIN" pubkey --key-seed-hex "$RELEASE_SIGNING_KEY_HEX" --key-id release-1 \
+            --out dist/release_keyring.json
+          "$BIN" verify --keyring dist/release_keyring.json \
+            --manifest dist/release_manifest.json --signature dist/release_manifest.sig.json
+          cat dist/release_manifest.sig.json
+      - name: Attest build provenance (GitHub OIDC)
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/agentrsi-linux-x86_64
+            dist/agentrsi-windows-x86_64
+            dist/release_manifest.json
+            dist/sbom.cdx.json
+      - name: Publish GitHub release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release create "${GITHUB_REF_NAME}" \
+            dist/agentrsi-linux-x86_64 \
+            dist/agentrsi-windows-x86_64 \
+            dist/SHA256SUMS \
+            dist/sbom.cdx.json \
+            dist/release_manifest.json \
+            dist/release_manifest.sig.json \
+            dist/release_keyring.json \
+            --title "agentrsi-core ${GITHUB_REF_NAME}" \
+            --generate-notes

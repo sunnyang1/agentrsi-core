@@ -5,7 +5,7 @@
 - Version: `0.1.0`
 - License: MIT
 - Repository: <https://github.com/sunnyang1/agentrsi-core>
-- Language: Rust 2021 (MSRV 1.78); Python 3.8+ via an optional PyO3 migration binding
+- Language: Rust 2021 (MSRV 1.89); Python 3.9+ via an optional PyO3 migration binding (`abi3-py39`)
 - Scope: the authoritative kernel only. LLM calls, experiments, RealFix / SWE-bench evaluation, embeddings, RDF/OWL and sandboxes remain in Python.
 
 > **One-sentence architecture:** Rust decides *what happened, whether it is allowed, how to replay and how to verify*; Python decides *what candidates to propose, how experiments run and how external capabilities plug in*.
@@ -194,18 +194,22 @@ The idea landed as a standalone Rust workspace in this repository, pushed as `su
 | R2 Pure governance kernel | Done | State machine, seven gates, rework counting, resource streams, anchors, Scorecard dominance, CRDT, independent semantic verifier, PyO3 binding |
 | R3 Persistence / runtime / Python cutover | Done | In-memory + SQLite stores, snapshots, Saga, Outbox idempotency, quotas, `KernelService`; authoritative writes cut over to Rust (`KernelSession`), fail-closed, zero shadow divergence (5 decisions, 116 events, 7 lifecycle scenarios / 37 steps); per-command receipt/idempotent replay, real decision evidence (`decision_hash`, `recorded_at`), single-transaction SQLite commits; JSONL journal is export-only |
 | R4 Evolution and execution proof | Done | Commit–reveal, approval domain v2, EXECUTE / ATTEST / CHALLENGE, transparency checkpoint digest with real witness signature verification (versioned keyring, key_version pinned, fail/missing_evidence closed) |
-| R5 Extension and productionisation | Done (core) / ongoing | Threat model review, audit/upgrade/rollback runbooks, failover drill, multi-tenant quota and service facade, governance snapshot injection (`DecisionContextSnapshot`), production configuration gate (`ADLRSI_KERNEL_AUTHORITATIVE=1` requires SQLite DB + keyring + signing key), SQLite crate builds and passes 19 tests (tenant-scoped `(tenant_id, stream_id)` keys, tenant-scoped audit namespace, v1→v2 migration, read fault semantics). External transparency archive (`agentrsi-transparency`, `audit verify-archive`): append-only witness-signed checkpoint log with Merkle inclusion and consistency proofs. PostgreSQL multi-instance and signed supply-chain releases remain the blueprint's ongoing phase |
+| R5 Extension and productionisation | Done (core) / production rollout ongoing | Threat model review, audit/upgrade/rollback runbooks, failover drill, multi-tenant quota and service facade, governance snapshot injection (`DecisionContextSnapshot`), production configuration gate (`ADLRSI_KERNEL_AUTHORITATIVE=1` requires SQLite DB + keyring + signing key), SQLite crate builds and passes 19 tests (tenant-scoped `(tenant_id, stream_id)` keys, tenant-scoped audit namespace, v1→v2 migration, read fault semantics). External transparency archive (`agentrsi-transparency`, `audit verify-archive`): append-only witness-signed checkpoint log with Merkle inclusion and consistency proofs. PostgreSQL multi-instance store (`agentrsi-store-postgres`, separate workspace, 15 tests): explicit versioned schema, `agentrsi_app` role + RLS on six tenant tables, transactional advisory locks for multi-instance appends, fault semantics. Supply-chain gates (ADR-015): deterministic CycloneDX 1.5 SBOM (`evidence/sbom.cdx.json`, 160 components with SHA-256), `deny.toml` + cargo-deny licenses/bans/sources/advisories, three advisory groups remediated by dependency upgrades, signed release manifest (`AgentRSI/release-manifest/v1` domain) with fail-closed verifier and deterministic drill evidence, tag-triggered release workflow with GitHub OIDC build provenance. Production operations (key custody, PG deployment, first tagged release) remain open |
 
 #### 4.2 What was verified in this repository
 
-Re-run on 2026-12-20:
+Re-run on 2026-12-21:
 
 | Gate | Result |
 |---|---|
-| `cargo test --workspace --all-targets` | **123 passed, 0 failed** (includes P0 conformance 24 + CLI 7, P1 conformance 6 + CLI 2, P1.3 transparency crate 12 + conformance 3 + CLI 3) |
-| `cargo test --manifest-path crates/agentrsi-store-sqlite/Cargo.toml` | **19 passed, 0 failed** (3 baseline + 4 store-contract + 7 atomicity/failure-injection + 3 tenant-isolation / legacy migration + 2 read-fault semantics) |
-| `cargo fmt --all -- --check` / `cargo clippy --workspace --all-targets -- -D warnings` | Clean (SQLite crate separately clean too) |
-| FIDES pytest through the PyO3 binding (8 files) | **98 passed, 7 skipped** (81 baseline + 12 prior adversarial + cross-tenant + stale-binding + 3 P1 signing/production/fault cases) |
+| `cargo test --workspace --all-targets` | **126 passed, 0 failed** (includes P0 conformance 24 + CLI 7, P1 conformance 6 + CLI 2, P1.3 transparency crate 12 + conformance 3 + CLI 3, release-manifest `ar_sc_01_*` 3) |
+| `cargo test --manifest-path crates/agentrsi-store-sqlite/Cargo.toml` | **19 passed, 0 failed** (3 baseline + 4 store-contract + 7 atomicity/failure-injection + 3 tenant-isolation / legacy migration + 2 read-fault semantics; `rusqlite 0.41.1` / SQLite 3.54.1) |
+| `cargo test --manifest-path crates/agentrsi-store-postgres/Cargo.toml` (PostgreSQL 16.2, `AGENTRSI_POSTGRES_TEST_URL`) | **15 passed, 0 failed** (`pg_store_contract` 4 + `pg_atomicity` 4 + `pg_rls` 4 + `pg_faults` 3) |
+| `cargo fmt --check` / `cargo clippy --all-targets -- -D warnings` (workspace + standalone SQLite + standalone PostgreSQL manifests) | Clean for all three |
+| `python golden/generate_sbom.py --check` / `python golden/check_licenses.py` | SBOM 160 components (17 local + 143 registry) over 282 lock entries, byte-identical; 180 packages satisfy the `deny.toml` license allow list |
+| `cargo deny --manifest-path <m> check licenses bans sources advisories` (three manifests, cargo-deny 0.22.3) | `advisories ok, bans ok, licenses ok, sources ok` on all three; only ignore is `RUSTSEC-2026-0620` with documented stable-toolchain rationale |
+| `python golden/supply_chain_drill.py` | Valid manifest `pass`; tampered manifest `fail` (`sha256 mismatch`); unregistered key `missing_evidence`; flipped signature `fail`; regenerated evidence byte-identical |
+| FIDES pytest through the PyO3 binding (8 files, `pyo3 0.29.3`) | **98 passed, 7 skipped** (81 baseline + 12 prior adversarial + cross-tenant + stale-binding + 3 P1 signing/production/fault cases) |
 | `golden/shadow_report.py` | `decision_divergences: 0`, `hash_divergences: 0`, `lifecycle_divergences: 0` over 5 decisions + 116 events + 7 lifecycle scenarios / 37 steps |
 | `golden/canonical_digest.py` | `9608943e…b6c2`, identical to `golden/cross_platform_digest.txt` |
 | `agentrsi audit verify --store evidence/kernel_stream_v2.jsonl --policy evidence/kernel_policy.json --keyring evidence/kernel_keyring.json` | `status: pass`, `mode: full`, `verified_range: [1,5]`, `signature_summary.verified: 5` (all events signed by `did:key:runbook-writer@1`), `head_hash: 9fcf4fb8…e6d3`; without keyring exits 1 `missing_evidence` |
@@ -221,7 +225,7 @@ Re-run on 2026-12-20:
 |---|---|
 | Legacy event hash | `8342c6a79a50bacaa8444866b9b1f56b684363735dbe69f8daa53ce8f6d26a1a` (byte-identical to Python) |
 | Merkle root | `e31dd30a…fade` — odd leaves duplicated exactly as in Python |
-| Cross-platform canonical digest | `9608943e7eddb252928af123bdaf6cc8b2102ca7c78e42fb96e22e2838b6c2` (UTC / Asia-Shanghai / America-Toronto, different locales, same digest) |
+| Cross-platform canonical digest | `9608943e7eddb25292829af123bdaf6cc8b2102ca7c78e42fb96e22e2838b6c2` (UTC / Asia-Shanghai / America-Toronto, different locales, same digest) |
 | KernelSession stream | `task:runbook-v2`, 5 signed events (`did:key:runbook-writer@1`), head `9fcf4fb867fe258f5660edc8208d78707a5d550e4cf93dbfe106d4fc8198e6d3`; snapshot provenance signed by `did:key:runbook-snapshot@1` (`evidence/kernel_keyring.json`) |
 | Policy | `adl-task-governance` v1, content hash `706598635b13021529a93f4aa8515fa32c49ebdb5666e5f276141d15bdd7c07d` |
 | Checkpoint | `runbook-drill-checkpoint` (`evidence/checkpoint.json`), digest `1d2f9e67c9943a0417f28db0fa5608d6c7fbcbb2dd6c540727da726d08a3a951`, witness `did:key:runbook-witness` v1 (keyring in `evidence/checkpoint_keyring.json`) |
@@ -234,7 +238,7 @@ These are deliberately not hidden or "wished away":
 1. **Bare `KernelSession` calls are gated by injected `DecisionContextSnapshot` evidence, not by hidden booleans.** Gates that need external facts (known capabilities, known parents, active DID actors, shared-resource state, policy revision) read them only from the snapshot; when the snapshot is missing or stale the kernel rejects with `InvalidContext` / `UnknownCapability` / `ParentNotFound` / `IdentityNotActive` / `ResourceConflict` / `StaleDecisionContext` instead of degrading to pass. `FIDES/adl_lite/kernel_authority.py` builds that snapshot from the attached registry and store on every commit (`_registry_snapshot`), and explicit `context_snapshot` is accepted for differential tests. Snapshot `schema_version` and `policy_revision` are validated.
 2. **Production configuration is fail-closed.** With `ADLRSI_KERNEL_AUTHORITATIVE=1`, sessions must be given `ADLRSI_KERNEL_DB` (or `db_path`), `ADLRSI_KERNEL_KEYRING` (or `keyring_path`), `ADLRSI_KERNEL_SIGNING_KEY` (or `signing_key_path`) and the binding; missing any of them, an unregistered/mismatched signing key, or a journal-only configuration raises at startup, and plain Python `TaskRegistry` / `GovernedTaskRegistry` refuse to write (`single_writer`). Without the switch plain Python registries remain open for development and differential runs — production must set it.
 3. **Audit enforces event signatures and snapshot provenance; missing evidence is reported, never passed.** `KernelSession` commits events signed by the configured `EventSigner` (`signer`, `key_version`), and `verify_jsonl` / `verify_jsonl_binding` / `audit verify` / `audit diff` / `verify-checkpoint` load a versioned keyring (signer + key_version), verify Ed25519 signatures, never fall back across key versions, and only report `pass` when every required signature verifies. `audit diff` in full mode requires snapshot `stream_id`/`stream_version`/`head_hash` plus provenance signed in the independent snapshot domain (`SNAPSHOT_DOMAIN_V2` with length-prefixed stream id). Production Python verification refuses `hash_only`. Residual: key distribution/rotation automation, HSM custody, independently operated witnesses and remote mirroring of the transparency archive remain operational work; the append-only archive with inclusion/consistency proofs is implemented (ADR-013, §4.7).
-4. **PostgreSQL multi-instance failover and supply-chain signing / SBOM** are the ongoing R5 phase. The external transparency archive is implemented (`agentrsi-transparency` + `audit verify-archive`, ADR-013, §4.7); SQLite single-writer deployment is the current concrete store target.
+4. **PostgreSQL multi-instance store and supply-chain gates are implemented but production rollout is open.** `agentrsi-store-postgres` (separate workspace, ADR-014) provides explicit versioned schema install (`install_schema`), fail-closed schema validation on connect, row-level security on six tenant tables via the `agentrsi_app` role, transactional advisory locks serializing multi-instance appends and SQLite-parity fault semantics; 15 tests pass against PostgreSQL 16.2. Supply-chain gates (ADR-015) provide a deterministic CycloneDX SBOM, `deny.toml` + cargo-deny checks, three advisory groups fixed by dependency upgrades, and signed release manifests with a fail-closed verifier and deterministic drill evidence. Residual and not claimed closed: production PostgreSQL configuration (app-role credentials, no superuser/owner connections, single-primary failover drills, TLS termination, SQLite→PostgreSQL replay migration), release-key HSM custody/rotation, first execution of the tag-triggered release workflow, PyO3 wheel inclusion in the SBOM/release manifest, and `RUSTSEC-2026-0620` until upstream ships a fixed `curve25519-dalek`.
 5. **GitHub Actions is observed on every push.** Run `50605651779` (commit `0e63c33`) passed all three jobs — `test (ubuntu-latest)`, `test (windows-latest)`, `corpus-reproducibility`; the prior round's run `50576735436` (`17a1bec`) also passed all three. P1 run `50609619473` on `1e11941` passed all three on attempt 2 (attempt 1 raced the FIDES checkout before the P1 FIDES commit was pushed; recorded in §4.6). Cross-OS claims are backed by these runs and the committed digest baseline.
 6. **Cross-stream replay protection** (replaying old events into a new stream) is covered by `expected_version` + OCC + command idempotency (receipt lookup precedes version checks; a rejected command retried still returns the original rejection and decision hash without side effects); higher-level correlation validation belongs to the caller.
 7. **Independent boundary acceptance vs. existing tests.** The 26 P0 tests of the first round passed, yet an independent adversarial probe still reproduced four contract gaps that those tests did not cover. All four are now fixed at the storage / CLI / binding boundary and frozen as regression probes (see §4.5); "original suite green" and "independent boundary acceptance green" are tracked separately from here on.
@@ -268,7 +272,16 @@ The blueprint's external-witness item is implemented as a verifiable archive rat
 3. **Verification CLI.** `agentrsi audit verify-archive --archive <file> [--keyring <file>] [--min-witnesses <n>] [--checkpoint <file>] [--prior-tree-head <file>]` reports `pass` / `fail` / `missing_evidence` / `unsupported` and exits non-zero on anything but `pass`. Missing keyring/keys or under-quorum signatures are `missing_evidence`; tampering, missing checkpoints, rollback and equivocation are `fail`; unknown schema is `unsupported`. Optional `--checkpoint` proves Merkle inclusion of a checkpoint; optional `--prior-tree-head` proves the log only appended entries since that signed head.
 4. **Evidence and tests.** `evidence/transparency_archive.json` is regenerated deterministically by `cargo run -p agentrsi-transparency --example build_runbook_archive` (CI diffs it). Tests: crate unit tests (12: Merkle brute-force + archive verification), `p1_transparency_archive` (3 conformance), `p1_cli_transparency` (3 CLI). Gate record: **123 Rust / 19 SQLite / 98 Python (7 skipped)** passed, 0 failed; shadow report zero divergence; canonical digest `9608943e…b6c2` unchanged.
 5. **Cloud CI observation.** Core push `b1c4630` triggered run `50627954094`: all three jobs — `corpus-reproducibility`, `test (ubuntu-latest)`, `test (windows-latest)` — succeeded on attempt 1, including the P1.3 suites, transparency-archive regeneration with zero diff and `audit verify-archive` positive/negative smoke on both platforms.
-6. **Not claimed closed.** Witness key independence/custody, remote tree-head mirroring / gossip and witness quorum policy remain operational controls; PostgreSQL multi-instance and supply-chain signing/SBOM are still open R5 work.
+6. **Not claimed closed.** Witness key independence/custody, remote tree-head mirroring / gossip and witness quorum policy remain operational controls.
+
+#### 4.8 R5 closure: PostgreSQL multi-instance/RLS and signed supply-chain gates (2026-12-21)
+
+1. **PostgreSQL store (`agentrsi-store-postgres`, ADR-014).** Separate workspace crate (not in the root workspace) with `#![forbid(unsafe_code)]`. Schema version 2 is installed explicitly by `install_schema(&mut Client)` (idempotent, advisory-locked, creates tables, RLS policies, the `agentrsi_app` role and least-privilege grants); `connect`/`from_client` validate the version and never migrate (missing/unknown → `PostgresStoreError::Schema`). Six tenant tables (`streams`, `events`, `commands`, `decision_evidence`, `audit_records`, `snapshots`) enable and force row-level security keyed on `current_setting('agentrsi.tenant', true)`; every store operation sets the tenant transaction-locally, and SQL predicates carry `tenant_id` explicitly so owner/superuser connections (which bypass RLS) are still isolated by the Rust layer. `append` runs in one READ COMMITTED transaction with advisory locks keyed by `("stream", tenant, stream_id)` (then sorted resource ids) so multiple instances serialize per stream and idempotent replay precedes version checks. `audit_records()` is engine-global and returns empty under `agentrsi_app` (RLS); tenant-scoped reads use `audit_records_for`. Faults never masquerade: corrupt rows/JSON/hashes → `InvalidChain`/`Other`, missing tables/DB errors → `StorageUnavailable`, constraint violations → `Conflict`; rejected commands create no stream; failed commits roll back all seven tables and never consume audit sequence numbers.
+   - Tests: `pg_store_contract` 4, `pg_atomicity` 4 (constraint-failure trigger injection on every table, two-instance append races with `Barrier`, per-stream audit chains, reconnect + third-instance replay), `pg_rls` 4 (raw SQL cross-tenant denial, app-role store scoping, owner bypass vs Rust checks, missing tenant setting fail-closed), `pg_faults` 3 (schema install/refusal, corrupt rows, dropped tables) — **15 passed, 0 failed** on PostgreSQL 16.2 (`AGENTRSI_POSTGRES_TEST_URL=postgresql://postgres@127.0.0.1:55432/postgres`). CI adds a `postgres-store` job with a `postgres:16` service container; both CI and local runs require a live server (no silent skip).
+2. **Supply-chain gates (ADR-015).** `golden/generate_sbom.py` deterministically emits CycloneDX 1.5 `evidence/sbom.cdx.json` from the three committed `Cargo.lock` files: 160 components (17 local crates with MIT license + 143 registry crates with SHA-256 checksums), 282 lock entries, crates.io-only sources enforced; `--check` must be byte-identical in CI and release builds. `deny.toml` + cargo-deny 0.22.3 enforce license allow list, wildcard bans, registry-only sources and RustSec advisories across all three manifests; `golden/check_licenses.py` re-applies the same license allow list offline over `cargo metadata`. The advisory scan found real issues that were fixed by upgrades: `pyo3 0.22.6 → 0.29.3` (RUSTSEC-2025-0020, RUSTSEC-2026-0177; binding `abi3-py39`, no source changes), `rusqlite 0.32.1 → 0.41.1` / `libsqlite3-sys 0.30.1 → 0.39.1` (RUSTSEC-2026-0459 / CVE-2026-119375; bundled SQLite 3.54.1), `postgres 0.19.9 → 0.19.15` / `tokio-postgres 0.7.12 → 0.7.19` / `postgres-protocol 0.6.8 → 0.6.13` (RUSTSEC-2026-0178/0179/0180). MSRV rises to 1.89. Only `RUSTSEC-2026-0620` (`curve25519-dalek` 4.1.3 AVX-512 backend, no fixed release) is ignored, with rationale that releases are built on stable Rust.
+3. **Signed release manifest.** `agentrsi-crypto::release_manifest` signs the raw manifest bytes with Ed25519 in the separate domain `AgentRSI/release-manifest/v1`; strict JSON parsing rejects unknown fields, wrong schema/domain/algorithm, bad hex and duplicate key ids. Verification distinguishes `MissingEvidence` (unregistered key id) from `Fail` (public-key mismatch, manifest digest mismatch, invalid signature). CLI: `cargo run -p agentrsi-crypto --example release_manifest -- sign|verify|pubkey ...` prints `pass` only on success and exits non-zero with `missing_evidence`/`fail` otherwise. Deterministic drill evidence (`evidence/release_manifest_drill.json`, `.sig.json`, `release_manifest_keyring.json`) is regenerated with a public test seed and the drill asserts: valid → `pass`, tampered manifest → `fail` (`manifest sha256 mismatch`), unregistered key → `missing_evidence`, flipped signature → `fail` (`signature invalid`). Rust tests `ar_sc_01_*` (3) cover the same matrix plus cross-domain and malformed-record cases. `.github/workflows/release.yml` runs on `v*` tags: builds per OS, checks the SBOM, produces `SHA256SUMS` + manifest via `golden/build_release_manifest.py`, signs with `RELEASE_SIGNING_KEY_HEX` (missing secret fails closed), verifies the signature, attests binaries/manifest/SBOM with GitHub OIDC build provenance and publishes the release.
+4. **Gate record.** **126 Rust / 19 SQLite / 15 PostgreSQL / 98 Python (7 skipped)** passed, 0 failed; shadow report zero divergence; canonical digest `9608943e…b6c2` unchanged; regenerated kernel/checkpoint/transparency evidence has zero diff; SBOM `--check` pass; `check_licenses.py` pass (180 packages); cargo-deny `advisories ok, bans ok, licenses ok, sources ok` on all three manifests; supply-chain drill all assertions pass and evidence bytes are reproducible.
+5. **Not claimed closed.** Release workflow first real tag run, release-key HSM custody/rotation, PyO3 wheel signing/SBOM, GitHub-attestation independence, production PostgreSQL operations (superuser-free deployment, TLS, single-primary failover drill, data migration), and `RUSTSEC-2026-0620` until patched remain open. Cloud CI result for this round's push is recorded in `evidence/FAILOVER_DRILL.md` §8.
 
 ---
 
@@ -302,19 +315,20 @@ The blueprint's external-witness item is implemented as a verifiable archive rat
 └──────────────────────────────────────────────────────────────┘
 ```
 
-### Crate map (15 crates, ~7.7k lines of Rust)
+### Crate map (16 crates, ~14.9k lines of Rust in `src/`)
 
 | Crate | Role | Notes |
 |---|---|---|
 | `agentrsi-types` | Newtypes, fixed-point values, command/event/decision/audit/Outbox types | No IO, clock or randomness; `Confidence`/`Trust` in `0..=1_000_000` |
 | `agentrsi-codec` | `CanonicalV1Legacy`, `CanonicalV2`, input limits | Replays Python `json.dumps` bytes; rejects oversized / over-nested / over-long input |
-| `agentrsi-crypto` | SHA-256, domain-separated Ed25519, Merkle | Merkle duplicates odd leaves to match Python |
+| `agentrsi-crypto` | SHA-256, domain-separated Ed25519, Merkle, release-manifest signing | Merkle duplicates odd leaves to match Python; `release_manifest` module signs/verifies release manifests under `AgentRSI/release-manifest/v1` |
 | `agentrsi-engine` | Pure `decide` / `fold` / `replay`, `Aggregate` trait | `#![forbid(unsafe_code)]`, no IO, no clock |
 | `agentrsi-governance` | Task state machine, seven gates, rework counting, resource flows, anchors | Also `crdt` max-join semilattice with commutativity / associativity / idempotence tests |
 | `agentrsi-evolution` | Strict dominance, Scorecard, approval domains v2, commit–reveal, checkpoint digest | `strict-dominance-v1` comparator |
 | `agentrsi-attestation` | EXECUTE / ATTEST / CHALLENGE, execution receipts, phase checks | Receipts bind input/output commitments, governance anchor and attestation root |
 | `agentrsi-store` | `EventStore` trait + in-memory store | Atomic append, command idempotency, OCC, no partial chain on failure |
-| `agentrsi-store-sqlite` | SQLite persistence (7 tables) | Standalone workspace (needs a C compiler); `rusqlite/bundled` |
+| `agentrsi-store-sqlite` | SQLite persistence (7 tables) | Standalone workspace (needs a C compiler); `rusqlite 0.41.1` / SQLite 3.54.1 bundled |
+| `agentrsi-store-postgres` | PostgreSQL persistence (10 tables) + RLS + multi-instance advisory locks | Standalone workspace (`postgres 0.19.15`, `NoTls`); schema v2 explicit install, `agentrsi_app` role, 15 integration tests (ADR-014) |
 | `agentrsi-runtime` | `EnvelopeFactory`, command execution, Saga, Outbox consumption, quotas, `KernelService` | Sync boundary; tenant assertions; idempotent consumer |
 | `agentrsi-projections` | Rebuildable read models (e.g. task projection) | Never authoritative |
 | `agentrsi-audit` | L1 structure, L2 hash, L3 signature, L4 semantics, L6 projection consistency | Report statuses: `pass` / `fail` / `missing_evidence` / `unsupported` |
@@ -330,7 +344,7 @@ types → codec → crypto → engine → governance / evolution / attestation
                                 ↑
                      runtime → projections
                         ↑
-             store (trait) ← store-sqlite
+             store (trait) ← store-sqlite / store-postgres
                         ↑
            audit / cli / py / conformance
 ```
@@ -380,6 +394,32 @@ cargo +stable-x86_64-pc-windows-gnu test --manifest-path crates/agentrsi-store-s
 # 3 baseline + 4 store-contract + 7 atomicity/failure-injection + 3 tenant-isolation/migration + 2 read-fault semantics = 19 passed
 # baseline: snapshot_roundtrip / sqlite_append_is_idempotent_and_atomic / sqlite_detects_version_conflict
 ```
+
+### PostgreSQL store crate (separate workspace)
+
+`agentrsi-store-postgres` is also excluded from the main workspace (sync `postgres` client, `NoTls`). It requires a live PostgreSQL server and fails loudly (not skip) when `AGENTRSI_POSTGRES_TEST_URL` is unset:
+
+```bash
+export AGENTRSI_POSTGRES_TEST_URL='postgresql://postgres@127.0.0.1:5432/postgres'
+cargo test --manifest-path crates/agentrsi-store-postgres/Cargo.toml
+# pg_store_contract 4 + pg_atomicity 4 + pg_rls 4 + pg_faults 3 = 15 passed
+```
+
+Schema installation, roles/RLS, multi-instance locking and residual risks are in `docs/ADR-014-POSTGRES-MULTI-INSTANCE-RLS.md`; runbook in `docs/RUNBOOKS.md` §6. CI runs this suite in the `postgres-store` job against a `postgres:16` service container.
+
+### Supply chain: SBOM, dependency policy and release manifest signing
+
+```bash
+python golden/generate_sbom.py --check     # deterministic CycloneDX 1.5 SBOM vs evidence/sbom.cdx.json
+python golden/check_licenses.py           # offline license allow-list gate from deny.toml
+cargo deny --manifest-path Cargo.toml check licenses bans sources advisories
+cargo deny --manifest-path crates/agentrsi-store-sqlite/Cargo.toml check licenses bans sources advisories
+cargo deny --manifest-path crates/agentrsi-store-postgres/Cargo.toml check licenses bans sources advisories
+cargo build -p agentrsi-crypto --example release_manifest
+python golden/supply_chain_drill.py        # deterministic drill evidence + negative cases
+```
+
+Details in `docs/ADR-015-SUPPLY-CHAIN.md`, runbook in `docs/RUNBOOKS.md` §7. The tag-triggered `.github/workflows/release.yml` requires the `RELEASE_SIGNING_KEY_HEX` repository secret and fails closed without it; it has not yet been exercised on a real tag.
 
 ### PyO3 wheel and Python binding
 
@@ -548,6 +588,9 @@ Formal mapping (Coq / TLA⁺ theorems ↔ Rust tests) lives in `schemas/FORMAL-M
 | `docs/THREAT_MODEL.md` | STRIDE review, trust boundaries, five security invariants, residual risk register |
 | `docs/RUNBOOKS.md` | Executable audit, upgrade, rollback and failover procedures |
 | `docs/ADR-013-TRANSPARENCY-ARCHIVE.md` | Append-only transparency archive schema, Merkle proof algorithms, verification semantics and residual risks |
+| `docs/ADR-014-POSTGRES-MULTI-INSTANCE-RLS.md` | PostgreSQL store schema, `agentrsi_app` role + RLS policies, multi-instance locking, fault semantics and residual risks |
+| `docs/ADR-015-SUPPLY-CHAIN.md` | Deterministic CycloneDX SBOM, license/ban/source/advisory policy, advisory remediation, signed release manifest and release pipeline |
+| `deny.toml`, `evidence/sbom.cdx.json`, `evidence/release_manifest_drill*.json`, `evidence/release_manifest_keyring.json` | Dependency policy and deterministic supply-chain evidence |
 | `evidence/FAILOVER_DRILL.md` | Recorded command outputs for concurrency, idempotency, crash/recovery, checkpoint and cutover drills |
 | `evidence/CROSS_PLATFORM.md` | Timezone/locale digest consistency and replay determinism evidence |
 | `schemas/ADR-*.md` | Decision records |
@@ -568,8 +611,11 @@ Formal mapping (Coq / TLA⁺ theorems ↔ Rust tests) lives in `schemas/FORMAL-M
 5. Run the 8 Python test files through the binding (including `test_kernel_adversarial.py` and its P1 signing/production/fault cases).
 6. Regenerate/verify shadow report, signed `KernelSession` evidence (`golden/generate_kernel_evidence.py` + `sign_runbook_snapshot`), the signed checkpoint (`sign_runbook_checkpoint` example), assert the regenerated evidence has no git diff, and compare the cross-platform digest.
 7. Smoke-test every audit runbook command, including signed full-mode verify/replay/diff with the keyring, `hash_only` metadata checks, expected non-zero `missing_evidence` paths (full verify/diff without keyring, hash_only without policy, unsigned snapshot provenance, empty/malformed input, mixed valid+malformed verify never printing `pass`, reordered `audit diff` failing with `consistent:false`, checkpoint without keyring).
-8. Test the standalone SQLite crate (`p0_store_contract`, `p0_atomicity`, `p0_tenant_isolation` including legacy v1 migration, `p1_fault_semantics`, plus baseline) and build the workspace in release mode.
-9. A separate `corpus-reproducibility` job regenerates the corpus and asserts no git diff.
+8. Test the standalone SQLite crate (`p0_store_contract`, `p0_atomicity`, `p0_tenant_isolation` including legacy v1 migration, `p1_fault_semantics`, plus baseline), check `fmt`/`clippy -D warnings` for the SQLite and PostgreSQL standalone manifests, and build the workspace in release mode.
+9. A separate `postgres-store` job starts a `postgres:16` service (`trust` auth, health check) and runs the full PostgreSQL crate suite (`pg_store_contract`, `pg_atomicity`, `pg_rls`, `pg_faults`) with `AGENTRSI_POSTGRES_TEST_URL`.
+10. A separate `supply-chain` job checks SBOM reproducibility (`golden/generate_sbom.py --check`), fetches locked crates, runs `golden/check_licenses.py`, runs cargo-deny `licenses bans sources advisories` on all three manifests, runs `cargo test -p agentrsi-crypto --test release_manifest`, regenerates the deterministic signing drill and asserts `git diff --exit-code` on the SBOM and drill evidence.
+11. A separate `corpus-reproducibility` job regenerates the corpus and asserts no git diff.
+12. `.github/workflows/release.yml` handles `v*` tags only: per-OS release build, SBOM check, `SHA256SUMS` + release manifest, Ed25519 signature with fail-closed secret check, GitHub OIDC build provenance attestation and GitHub release publication.
 
 ---
 

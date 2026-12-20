@@ -1,0 +1,13 @@
+{
+  "artifacts": [
+    {
+      "name": "sbom.cdx.json",
+      "sha256": "f23c8b26fd382f28ea7a365812ad4c5c7e5655a81bedd504cfa0cfa0575f45e7"
+    }
+  ],
+  "note": "Drill only: signed with a public test seed, not a production release.",
+  "release": "drill-0.1.0",
+  "sbom_sha256": "f23c8b26fd382f28ea7a365812ad4c5c7e5655a81bedd504cfa0cfa0575f45e7",
+  "schema_version": 1,
+  "tag": "v0.1.0-drill"
+}

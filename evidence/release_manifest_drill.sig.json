@@ -1,0 +1,9 @@
+{
+  "algorithm": "ed25519",
+  "domain": "AgentRSI/release-manifest/v1",
+  "key_id": "release-drill",
+  "manifest_sha256": "818affc0c109eaa231aa07a02725fb03965c26590100918e81fa496352ea5590",
+  "public_key_hex": "6d44f939f829d43598bcdedda90de01db69faa50caa33e8c6c328a4b900d4dac",
+  "schema_version": 1,
+  "signature_hex": "930008e75b2e4cc562b06e944905b0e9de9b2ac6746238497971f66153c50a135e0552d24859d5318dd09d32309c511b0b92c395c8c21c34cd9f665934f05308"
+}

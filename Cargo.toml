@@ -24,22 +24,22 @@ members = [
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-rust-version = "1.78"
+rust-version = "1.89"
 repository = "https://github.com/sunnyang1/agentRSI"
 
 [workspace.dependencies]
-agentrsi-types = { path = "crates/agentrsi-types" }
-agentrsi-codec = { path = "crates/agentrsi-codec" }
-agentrsi-crypto = { path = "crates/agentrsi-crypto" }
-agentrsi-engine = { path = "crates/agentrsi-engine" }
-agentrsi-governance = { path = "crates/agentrsi-governance" }
-agentrsi-evolution = { path = "crates/agentrsi-evolution" }
-agentrsi-attestation = { path = "crates/agentrsi-attestation" }
-agentrsi-store = { path = "crates/agentrsi-store" }
-agentrsi-runtime = { path = "crates/agentrsi-runtime" }
-agentrsi-projections = { path = "crates/agentrsi-projections" }
-agentrsi-audit = { path = "crates/agentrsi-audit" }
-agentrsi-transparency = { path = "crates/agentrsi-transparency" }
+agentrsi-types = { version = "0.1.0", path = "crates/agentrsi-types" }
+agentrsi-codec = { version = "0.1.0", path = "crates/agentrsi-codec" }
+agentrsi-crypto = { version = "0.1.0", path = "crates/agentrsi-crypto" }
+agentrsi-engine = { version = "0.1.0", path = "crates/agentrsi-engine" }
+agentrsi-governance = { version = "0.1.0", path = "crates/agentrsi-governance" }
+agentrsi-evolution = { version = "0.1.0", path = "crates/agentrsi-evolution" }
+agentrsi-attestation = { version = "0.1.0", path = "crates/agentrsi-attestation" }
+agentrsi-store = { version = "0.1.0", path = "crates/agentrsi-store" }
+agentrsi-runtime = { version = "0.1.0", path = "crates/agentrsi-runtime" }
+agentrsi-projections = { version = "0.1.0", path = "crates/agentrsi-projections" }
+agentrsi-audit = { version = "0.1.0", path = "crates/agentrsi-audit" }
+agentrsi-transparency = { version = "0.1.0", path = "crates/agentrsi-transparency" }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

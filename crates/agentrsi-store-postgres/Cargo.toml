@@ -1,0 +1,17 @@
+[package]
+name = "agentrsi-store-postgres"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.89"
+
+[dependencies]
+agentrsi-types = { version = "0.1.0", path = "../agentrsi-types" }
+agentrsi-codec = { version = "0.1.0", path = "../agentrsi-codec" }
+agentrsi-crypto = { version = "0.1.0", path = "../agentrsi-crypto" }
+agentrsi-store = { version = "0.1.0", path = "../agentrsi-store" }
+postgres = { version = "0.19", default-features = false }
+serde_json = "1"
+thiserror = "2"
+
+[workspace]

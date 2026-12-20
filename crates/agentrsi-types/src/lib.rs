@@ -313,7 +313,7 @@ fn round_half_even(x: f64) -> u64 {
         floor as u64
     } else if frac > 0.5 {
         (floor + 1.0) as u64
-    } else if (floor as u64) % 2 == 0 {
+    } else if (floor as u64).is_multiple_of(2) {
         floor as u64
     } else {
         (floor + 1.0) as u64

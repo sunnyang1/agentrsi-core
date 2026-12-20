@@ -1,0 +1,56 @@
+# Supply-chain policy for agentrsi-core (ADR-015).
+# Enforced in CI by cargo-deny (licenses, bans, sources, advisories); the
+# allow list is also applied offline by golden/check_licenses.py.
+
+[graph]
+targets = []
+all-features = false
+no-default-features = false
+
+[advisories]
+ignore = [
+    # Public advisories only; every entry needs an explicit rationale.
+    # RUSTSEC-2025-0020 (PyO3 PyString::from_object) and RUSTSEC-2026-0177
+    # (PyO3 PyCFunction::new_closure) are fixed by the pyo3 0.29 upgrade.
+    # RUSTSEC-2026-0459 (bundled SQLite CVE-2026-119375) is fixed by the
+    # rusqlite 0.41 / libsqlite3-sys 0.39.1 upgrade.
+    { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek AVX-512 backend arithmetic bug (no fixed release yet). Only affects binaries compiled with a nightly toolchain that enables the unstable AVX-512 backend; agentrsi builds on stable Rust and uses the serial/u64 backend. Revisit when a patched curve25519-dalek is published." },
+]
+
+[licenses]
+# Permissive licenses only. LGPL-2.1-or-later appears only as an OR branch of
+# crates that also offer MIT/Apache-2.0 (r-efi) and is deliberately not listed.
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-1-Clause",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+confidence-threshold = 0.93
+exceptions = []
+
+[licenses.private]
+ignore = false
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+highlight = "all"
+allow = []
+deny = []
+skip = []
+skip-tree = []
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

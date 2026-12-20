@@ -553,3 +553,75 @@ CLI 套件 `p1_cli_transparency`（3 个测试）与 conformance 套件 `p1_tran
 - 本轮本地全量：**123 Rust / 19 SQLite / 98 Python（7 skipped）**，shadow 零分歧，digest 不变；与 P0（97 / 17 / 95）、P1.1/P1.2（105 / 19 / 98）记录分别区分。
 - 仍未实施（不在本轮声明已关闭）：PostgreSQL 多实例与行级权限、供应链签名与 SBOM；独立见证密钥托管、异地镜像/见证间 gossip 与见证轮换策略属运维控制，演练归档使用公开测试种子。
 - 云端 CI（实际查询 GitHub Actions API）：core push `b1c4630` → run `50627954094`，三个任务 `corpus-reproducibility`、`test (ubuntu-latest)`、`test (windows-latest)` 全部 `success`（attempt 1，无重跑）；双平台均执行 P1.3 套件、透明归档证据重生成零 diff 与 `audit verify-archive` 正反例 smoke。
+
+## 8. R5：PostgreSQL 多实例/RLS 与供应链签名/SBOM（2026-12-21）
+
+### 8.1 本地门禁实跑（Windows，2026-12-21）
+
+```bash
+# 格式与静态检查（三处独立 manifest）
+cargo fmt --all -- --check
+cargo fmt --manifest-path crates/agentrsi-store-sqlite/Cargo.toml -- --check
+cargo fmt --manifest-path crates/agentrsi-store-postgres/Cargo.toml -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy --manifest-path crates/agentrsi-store-sqlite/Cargo.toml --all-targets -- -D warnings
+cargo clippy --manifest-path crates/agentrsi-store-postgres/Cargo.toml --all-targets -- -D warnings
+
+# 全量测试
+cargo test --workspace --all-targets
+# 126 passed, 0 failed（新增 release_manifest 3 个：ar_sc_01_*）
+cargo test --manifest-path crates/agentrsi-store-sqlite/Cargo.toml
+# 19 passed, 0 failed（rusqlite 0.41.1 / libsqlite3-sys 0.39.1 / SQLite 3.54.1）
+AGENTRSI_POSTGRES_TEST_URL='postgresql://postgres@127.0.0.1:55432/postgres' \
+  cargo test --manifest-path crates/agentrsi-store-postgres/Cargo.toml
+# 15 passed, 0 failed
+#   pg_store_contract 4 / pg_atomicity 4 / pg_rls 4 / pg_faults 3
+# 本地 PostgreSQL 16.2 由解压的 pgserver 二进制直接 pg_ctl 启动（127.0.0.1:55432）
+
+# Python（当前 commit 重新构建 binding；pyo3 0.29.3 / abi3-py39）
+cargo build -p agentrsi-py
+PYTHONPATH=$(python golden/binding_path.py) python -m pytest -q FIDES/tests/<8 files>
+# 98 passed, 7 skipped
+PYTHONPATH=$(python golden/binding_path.py) python golden/shadow_report.py
+# {"decision_divergences":0,"decisions":5,"events":116,"hash_divergences":0,
+#  "lifecycle_divergences":0,"lifecycle_scenarios":7,"lifecycle_steps":37,
+#  "zero_divergence":true}
+PYTHONPATH=$(python golden/binding_path.py) python golden/canonical_digest.py
+# 9608943e7eddb25292829af123bdaf6cc8b2102ca7c78e42fb96e22e2838b6c2（与基线一致）
+```
+
+证据重生成（kernel stream / snapshot / checkpoint / transparency archive）后 `git diff --exit-code` 为零 diff，透明归档 root 仍为 `5ad84d3a…cf9e`。
+
+### 8.2 PostgreSQL 多实例与 RLS（ADR-014）
+
+- 新 crate `crates/agentrsi-store-postgres`（独立 workspace，`#![forbid(unsafe_code)]`，同步 `postgres` 客户端 `NoTls`）：schema v2 由 `install_schema(&mut Client)` 显式幂等安装（advisory 锁 + 建表 + RLS + `agentrsi_app` 角色 + 最小授权）；`connect`/`from_client` 只校验版本，缺表/缺版本行/未知版本返回 `PostgresStoreError::Schema`。
+- 租户隔离双层：6 张租户表启用并强制 RLS，策略以 `current_setting('agentrsi.tenant', true)` 为条件（未设置/空值 fail-closed），提交时以事务本地设置注入租户；`agentrsi_app` 为 `NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS`；SQL 谓词同时显式带 `tenant_id`，故 owner/superuser 连接绕过 RLS 时 Rust 层与 SQL 层仍隔离；`audit_records_for(&TenantId)` 仅返回该租户记录，全局 `audit_records()` 在 app 角色下按 RLS 返回空。
+- 多实例原子性：`append` 单事务内 `set_config` 租户 → 取 `pg_advisory_xact_lock`（stream key = SHA-256 域分离长度前缀 `("stream", tenant, stream_id)`）→ 按 key 排序取资源锁；幂等 receipt 查找先于版本校验；`VersionConflict{expected,actual}`、`DuplicateCommandDifferentPayload`、`UnsupportedSchema`、`InvalidChain`、`Conflict`、`StorageUnavailable` 与 SQLite 契约一致；`task.created` 仅 v1、链 linkage/hash、outbox 规范化比对、资源版本单调、每流审计序号/哈希链全部校验。
+- 故障与回滚：`pg_tx_01` 对 7 张表逐一注入失败（PL/pgSQL 触发器），每次全表计数为 0，随后正常提交并幂等重放；`pg_tx_03` 失败提交不消耗审计序号，下一条 `sequence=1` 且 `previous_hash` 等于前条 `record_hash`；`pg_fault_01/02/03` 覆盖 schema 拒绝、损坏行报 `InvalidChain`/`Other`、缺表报 `StorageUnavailable`，均不伪装为空/None。
+- 修复记录：并发测试库同时安装 schema 时集群级 `CREATE ROLE agentrsi_app` 竞态（`E23505`）→ DO 块捕获 `duplicate_object OR unique_violation`；`audit_records_for` 在 owner 连接下因 RLS 被绕过泄漏其他租户审计 → 查询增加显式 `WHERE tenant_id = $1`；`pg_tx_03` 两条流复用同一命令 ID 导致 `DuplicateCommandDifferentPayload` → 使用独立命令 ID；`pg_st_02` 不再对 V1 schema 内容重算 V2 哈希（按 SQLite 用例在校验前直接拒绝）。
+- 依赖公告修复（升级后重新编译并复跑全部 15 个 PG 测试通过）：`postgres 0.19.9 → 0.19.15`、`tokio-postgres 0.7.12 → 0.7.19`、`postgres-protocol 0.6.8 → 0.6.13`（RUSTSEC-2026-0178 短行 panic、RUSTSEC-2026-0179 SCRAM 无界迭代、RUSTSEC-2026-0180 hstore 解码 panic）；此前为绕开本机 Windows GNU dlltool 而做的临时降级已取消，asshim 包装的 `as.exe` 仍可正常编译 `windows-sys 0.61.2`/`getrandom 0.4.4`。
+- CI：`.github/workflows/ci.yml` 新增 `postgres-store` job（`postgres:16` service、trust 认证、`pg_isready` 健康检查、`AGENTRSI_POSTGRES_TEST_URL=postgresql://postgres@localhost:5432/postgres`）；`test` 矩阵同时检查 PostgreSQL 独立 manifest 的 `fmt --check` 与 `clippy -D warnings`。
+
+### 8.3 供应链签名与 SBOM（ADR-015）
+
+- **SBOM**：`python golden/generate_sbom.py` → `evidence/sbom.cdx.json`（CycloneDX 1.5，160 组件 = 17 本地 + 143 registry，282 条 lock 记录，三份 lockfile 摘要写入 metadata；每 registry 组件含 SHA-256，来源仅允许 crates.io；跨 lockfile 同包不同校验和立即失败）。`--check` 通过且重复生成字节一致（`sbom_sha256=f23c8b26…45e7`）。
+- **依赖策略**：`deny.toml` 允许 12 个宽松许可证；`cargo deny --manifest-path <m> check licenses bans sources advisories` 在三份 manifest 上（cargo-deny 0.22.3，本地 advisory-db 缓存）全部输出 `advisories ok, bans ok, licenses ok, sources ok`。`golden/check_licenses.py` 离线复算 180 个唯一包的 SPDX 表达式，全部满足允许列表。
+- **公告扫描发现与修复**：首轮扫描命中 4 组漏洞公告，全部处理而非静默：
+  - `pyo3 0.22.6` → `0.29.3`（RUSTSEC-2025-0020、RUSTSEC-2026-0177）；binding 代码零修改，`abi3-py38` → `abi3-py39`；FIDES 98 passed/7 skipped 复验通过。
+  - `rusqlite 0.32.1` → `0.41.1`、`libsqlite3-sys 0.30.1 → 0.39.1`（RUSTSEC-2026-0459 / CVE-2026-119375，bundled SQLite 3.54.1）；SQLite 19 passed 复验通过。
+  - `postgres` 链条升级修复 RUSTSEC-2026-0178/0179/0180（见 8.2）。
+  - `curve25519-dalek 4.1.3` RUSTSEC-2026-0620（AVX-512 后端数值缺陷）无修复版本 → `deny.toml` 显式 ignore 并写明理由（仅 nightly AVX-512 构建受影响；本项目 stable 构建）。
+  - 附带：`wildcards` 检查发现本地 path 依赖未带版本 → 三份 manifest 补 `version = "0.1.0"`；MSRV 1.78 → 1.89（并修复由此启用的 4 处 clippy lint：`is_multiple_of`、`is_none_or`、类型别名）。
+- **发布清单签名**：`agentrsi-crypto::release_manifest` 在域 `AgentRSI/release-manifest/v1\0` 下对原始清单字节签名；`cargo build -p agentrsi-crypto --example release_manifest` + `python golden/supply_chain_drill.py` 复跑输出：
+  - `verify` 有效清单 → `{"status":"pass","key_id":"release-drill","manifest_sha256":"818affc0…5590"}`，退出 0；
+  - 篡改清单 → `fail`，`first_divergence.detail = manifest sha256 mismatch: declared 818affc0… actual …`；
+  - 未注册 key id → `missing_evidence`，`detail = release key 'release-unregistered' is not registered in the keyring`；
+  - 翻转签名字节 → `fail`，`detail = signature invalid: invalid signature encoding: verification failed`。
+  - 演练公钥 `6d44f939…4dac`（`evidence/release_manifest_keyring.json`），清单 pin 住当前 SBOM 摘要 `f23c8b26…45e7`；二次运行 `release_manifest_drill.sig.json` SHA-256 完全一致（Ed25519 确定性）。
+- **发布流水线**：新增 `.github/workflows/release.yml`（`v*` tag 触发；按 OS 构建、校验 SBOM、`SHA256SUMS`、`golden/build_release_manifest.py` 生成清单、`RELEASE_SIGNING_KEY_HEX` 签名与自验、缺失 secret 失败关闭、`actions/attest-build-provenance@v2` 构建来源证明、`gh release create` 发布全部产物）。
+
+### 8.4 结论与未完成项
+
+- 本地全量：**126 Rust / 19 SQLite / 15 PostgreSQL / 98 Python（7 skipped）** 通过，0 failed；shadow 零分歧；digest 与基线一致；证据确定性零 diff；SBOM/许可证/cargo-deny/签名演练全部通过。
+- 仍未关闭（不声明已完成）：PostgreSQL 生产运维项（`agentrsi_app` 凭证配置与轮换、禁止 superuser/owner 连接、单主/热备切换演练、TLS 终止、SQLite→PostgreSQL 数据迁移）；发布密钥 HSM 托管与轮换、`release.yml` 首次真实 tag 执行、PyO3 wheel 与 OS 包纳入 SBOM/发布清单、GitHub OIDC 证明的独立性；`RUSTSEC-2026-0620` 待上游修复；透明归档见证密钥托管/异地镜像/gossip/轮换仍属运维项。
+- 云端 CI：本轮 core 推送后待观察（结果确认后更新本节与 README §4.8）。

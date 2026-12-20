@@ -3,14 +3,14 @@ name = "agentrsi-store-sqlite"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-rust-version = "1.78"
+rust-version = "1.89"
 
 [dependencies]
-agentrsi-types = { path = "../agentrsi-types" }
-agentrsi-codec = { path = "../agentrsi-codec" }
-agentrsi-crypto = { path = "../agentrsi-crypto" }
-agentrsi-store = { path = "../agentrsi-store" }
-rusqlite = { version = "0.32", features = ["bundled"] }
+agentrsi-types = { version = "0.1.0", path = "../agentrsi-types" }
+agentrsi-codec = { version = "0.1.0", path = "../agentrsi-codec" }
+agentrsi-crypto = { version = "0.1.0", path = "../agentrsi-crypto" }
+agentrsi-store = { version = "0.1.0", path = "../agentrsi-store" }
+rusqlite = { version = "0.41", features = ["bundled"] }
 serde_json = "1"
 thiserror = "2"
 

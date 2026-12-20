@@ -257,8 +257,8 @@ pub fn verify_stream(
         .iter()
         .filter(|e| e.content.stream_id == *stream_id)
         .filter(|e| e.content.stream_version >= options.from)
-        .filter(|e| options.to.map_or(true, |to| e.content.stream_version <= to))
-        .filter(|e| options.tenant.map_or(true, |t| e.content.tenant == *t))
+        .filter(|e| options.to.is_none_or(|to| e.content.stream_version <= to))
+        .filter(|e| options.tenant.is_none_or(|t| e.content.tenant == *t))
         .collect();
 
     // `from == ZERO` means "from the beginning of the stream"; the first
