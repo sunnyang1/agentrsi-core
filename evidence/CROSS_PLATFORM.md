@@ -54,4 +54,4 @@ CI 矩阵 `ubuntu-latest` + `windows-latest` 运行同一套 `fmt`/`clippy`/work
 - 确定性输入：透明归档测试全部使用固定种子 Ed25519 密钥（演练见证 `0x42*32`；conformance 见证 `0x29*32` / `0x2a*32`；CLI 见证 `0x3d*32` / `0x3e*32`）与固定检查点/流头；Merkle 哈希使用 SHA-256 + 显式字节序与长度前缀，不依赖 `HashMap` 顺序、时区或 locale；CLI 报告字段来自固定结构体序列化。
 - 证据字节跨平台一致：`build_runbook_archive` 使用 `serde_json::to_string_pretty` + 显式 `\n`，`evidence/transparency_archive.json` 为 LF；CI 在 ubuntu 与 windows 均重新生成并 `git diff --exit-code` 校验 `transparency_archive.json` 与既有签名证据文件。
 - CI（`.github/workflows/ci.yml`）已把 `p1_transparency_archive`、`p1_cli_transparency`、`agentrsi-transparency` 单元测试、透明归档证据重生成零 diff 校验、以及 `audit verify-archive` 正例（含 `--checkpoint`）与缺 keyring / 不足法定人数 / 篡改树头反例写入双平台步骤。
-- 云端 CI 结果：push 后由 GitHub Actions 实测并记录。
+- 云端 CI 结果：core push `b1c4630` → run `50627954094`，`test (ubuntu-latest)`、`test (windows-latest)`、`corpus-reproducibility` 三个任务全部 success（attempt 1）；双平台均跑通 P1.3 套件、透明归档证据重生成零 diff 校验与 `audit verify-archive` 正反例 smoke。

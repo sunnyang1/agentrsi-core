@@ -552,4 +552,4 @@ CLI 套件 `p1_cli_transparency`（3 个测试）与 conformance 套件 `p1_tran
 - P1.3 外部透明归档：追加式检查点日志、条目哈希链、域分离 Merkle 树、树头见证签名、包含性与一致性证明、`audit verify-archive` 的 `pass` / `fail` / `missing_evidence` / `unsupported` 语义全部落地并有正反例；文档 `docs/ADR-013-TRANSPARENCY-ARCHIVE.md`。
 - 本轮本地全量：**123 Rust / 19 SQLite / 98 Python（7 skipped）**，shadow 零分歧，digest 不变；与 P0（97 / 17 / 95）、P1.1/P1.2（105 / 19 / 98）记录分别区分。
 - 仍未实施（不在本轮声明已关闭）：PostgreSQL 多实例与行级权限、供应链签名与 SBOM；独立见证密钥托管、异地镜像/见证间 gossip 与见证轮换策略属运维控制，演练归档使用公开测试种子。
-- 云端 CI：push 后由 GitHub Actions 实测并记录。
+- 云端 CI（实际查询 GitHub Actions API）：core push `b1c4630` → run `50627954094`，三个任务 `corpus-reproducibility`、`test (ubuntu-latest)`、`test (windows-latest)` 全部 `success`（attempt 1，无重跑）；双平台均执行 P1.3 套件、透明归档证据重生成零 diff 与 `audit verify-archive` 正反例 smoke。
