@@ -9,7 +9,7 @@
 //! receipts/decision evidence and commits one atomic `AppendRequest`.
 
 use agentrsi_codec::{to_canonical, CanonicalV2};
-use agentrsi_crypto::{event_hash_v2, sha256};
+use agentrsi_crypto::{event_hash_v2, sha256, EventSigner};
 use agentrsi_engine::{compute_decision_hash, rejection_decision_hash, Aggregate, EngineError};
 use agentrsi_governance::{AnchorSpec, ResourceState};
 use agentrsi_store::EventStore;
@@ -58,13 +58,22 @@ impl From<EngineError> for RuntimeError {
 /// kernel never reads a clock or generates randomness.
 pub struct EnvelopeFactory {
     pub id_prefix: String,
+    signer: Option<EventSigner>,
 }
 
 impl EnvelopeFactory {
     pub fn new(id_prefix: impl Into<String>) -> Self {
         Self {
             id_prefix: id_prefix.into(),
+            signer: None,
         }
+    }
+
+    /// Attach a writer identity; every envelope built afterwards carries a
+    /// domain-separated Ed25519 signature over its own event hash.
+    pub fn with_signer(mut self, signer: EventSigner) -> Self {
+        self.signer = Some(signer);
+        self
     }
 
     pub fn build(
@@ -97,10 +106,15 @@ impl EnvelopeFactory {
             payload,
         };
         let hash = event_hash_v2(&content).map_err(|e| RuntimeError::Codec(e.to_string()))?;
+        let signatures = self
+            .signer
+            .as_ref()
+            .map(|signer| vec![signer.sign_event_hash(hash)])
+            .unwrap_or_default();
         Ok(EventEnvelope {
             content,
             hash,
-            signatures: vec![],
+            signatures,
         })
     }
 }
@@ -209,69 +223,90 @@ fn resource_state_hash(state: &ResourceState) -> Hash256 {
     sha256(text.as_bytes())
 }
 
-fn build_resource_updates<S: EventStore>(
+#[allow(clippy::type_complexity)]
+fn plan_resource_events<S: EventStore>(
     store: &S,
     stream_id: &StreamId,
     policy: &PolicySnapshot,
     events: &[EventPayload],
     actor: &agentrsi_types::ActorId,
-) -> Result<Vec<ResourceState>, RuntimeError> {
+) -> Result<(Vec<ResourceState>, Vec<EventPayload>), RuntimeError> {
     let Ok(anchor) = serde_json::from_value::<AnchorSpec>(policy.rules.clone()) else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), events.to_vec()));
     };
     let mut updates: std::collections::BTreeMap<String, ResourceState> =
         std::collections::BTreeMap::new();
-    fn load_resource<S: EventStore>(
-        store: &S,
-        updates: &std::collections::BTreeMap<String, ResourceState>,
-        resource_id: &str,
-    ) -> Result<ResourceState, RuntimeError> {
-        if let Some(state) = updates.get(resource_id) {
-            return Ok(state.clone());
-        }
-        Ok(store
-            .resource_state(resource_id)?
-            .unwrap_or_else(|| ResourceState::new(resource_id)))
-    }
+    let mut ordered: Vec<EventPayload> = Vec::with_capacity(events.len());
     for payload in events {
         match payload {
             EventPayload::TaskClaimed(v) => {
-                let Some(resource) = &v.resource else {
-                    continue;
-                };
-                if !anchor
-                    .shared_resources
-                    .iter()
-                    .any(|r| r == &resource.resource_id)
-                {
-                    continue;
+                if let Some(resource) = &v.resource {
+                    if anchor
+                        .shared_resources
+                        .iter()
+                        .any(|r| r == &resource.resource_id)
+                    {
+                        let current = match updates.get(&resource.resource_id) {
+                            Some(state) => state.clone(),
+                            None => store
+                                .resource_state(&resource.resource_id)?
+                                .unwrap_or_else(|| ResourceState::new(&resource.resource_id)),
+                        };
+                        let mut next = current
+                            .acquire(actor.clone(), stream_id.clone())
+                            .map_err(|e| RuntimeError::ResourceConflict(e.to_string()))?;
+                        if next != current {
+                            // Resource transitions are committed events placed
+                            // before the task event that triggered them, so the
+                            // stream is the authoritative resource history.
+                            ordered.push(EventPayload::ResourceClaimed(
+                                agentrsi_types::ResourceClaimedV1 {
+                                    resource_id: resource.resource_id.clone(),
+                                    holder: next.holder.clone().unwrap_or_else(|| actor.clone()),
+                                    task_id: stream_id.clone(),
+                                    lease_until: None,
+                                },
+                            ));
+                            next.head_hash = resource_state_hash(&next);
+                            updates.insert(resource.resource_id.clone(), next);
+                        }
+                    }
                 }
-                let current = load_resource(store, &updates, &resource.resource_id)?;
-                let mut next = current
-                    .acquire(actor.clone(), stream_id.clone())
-                    .map_err(|e| RuntimeError::ResourceConflict(e.to_string()))?;
-                if next != current {
-                    next.head_hash = resource_state_hash(&next);
-                    updates.insert(resource.resource_id.clone(), next);
-                }
+                ordered.push(payload.clone());
             }
             EventPayload::TaskValidated(v) if !v.accepted => {
-                release_task_resources(store, stream_id, &mut updates)?;
+                ordered.extend(release_task_resources(
+                    store,
+                    stream_id,
+                    &mut updates,
+                    actor,
+                    "validation_rejected",
+                )?);
+                ordered.push(payload.clone());
             }
             EventPayload::TaskClosed(_) => {
-                release_task_resources(store, stream_id, &mut updates)?;
+                ordered.extend(release_task_resources(
+                    store,
+                    stream_id,
+                    &mut updates,
+                    actor,
+                    "task_closed",
+                )?);
+                ordered.push(payload.clone());
             }
-            _ => {}
+            _ => ordered.push(payload.clone()),
         }
     }
-    Ok(updates.into_values().collect())
+    Ok((updates.into_values().collect(), ordered))
 }
 
 fn release_task_resources<S: EventStore>(
     store: &S,
     task_id: &StreamId,
     updates: &mut std::collections::BTreeMap<String, ResourceState>,
-) -> Result<(), RuntimeError> {
+    actor: &agentrsi_types::ActorId,
+    reason: &str,
+) -> Result<Vec<EventPayload>, RuntimeError> {
     let mut states: std::collections::BTreeMap<String, ResourceState> = store
         .resource_states()?
         .into_iter()
@@ -280,14 +315,27 @@ fn release_task_resources<S: EventStore>(
     for (id, state) in updates.iter() {
         states.insert(id.clone(), state.clone());
     }
+    let mut released = Vec::new();
     for (id, current) in states {
         if current.task_id.as_ref() == Some(task_id) {
             let mut next = current.release_for_task(task_id);
-            next.head_hash = resource_state_hash(&next);
-            updates.insert(id, next);
+            let changed = next != current;
+            // release_for_task increments version only when held by task.
+            if changed {
+                released.push(EventPayload::ResourceReleased(
+                    agentrsi_types::ResourceReleasedV1 {
+                        resource_id: id.clone(),
+                        holder: current.holder.clone().unwrap_or_else(|| actor.clone()),
+                        task_id: task_id.clone(),
+                        reason: reason.into(),
+                    },
+                ));
+                next.head_hash = resource_state_hash(&next);
+                updates.insert(id, next);
+            }
         }
     }
-    Ok(())
+    Ok(released)
 }
 
 fn read_original_range<S: EventStore>(
@@ -338,7 +386,7 @@ where
     // Idempotent replay precedes version checks: a retry after the stream
     // advanced returns the original recorded outcome, decision hash and
     // events (ADR-011 §1) instead of a fresh VersionConflict.
-    if let Some(mut receipt) = store.command_record(&context.tenant, &context.command_id) {
+    if let Some(mut receipt) = store.command_record(&context.tenant, &context.command_id)? {
         let same_fingerprint = receipt.request_hash == context.request_hash
             && receipt.stream_id == *stream_id
             && receipt.actor == context.actor
@@ -447,10 +495,15 @@ where
                     "decision hash does not match the decision content".into(),
                 ));
             }
+            // Plan resource transition events before folding/persisting so
+            // the committed stream (task + resource events) is complete and
+            // fold-checked as one unit.
+            let (resource_updates, ordered_payloads) =
+                plan_resource_events(store, stream_id, policy, &decision.events, &context.actor)?;
             // Fold validation before any persistence: a decision that cannot
             // be replayed must never land in the store.
             let mut next_state = aggregate.clone();
-            for payload in &decision.events {
+            for payload in &ordered_payloads {
                 next_state = next_state.fold(payload).map_err(|_| {
                     RuntimeError::FoldFailed(format!(
                         "fold rejected {} on stream {}",
@@ -473,8 +526,8 @@ where
                 })?;
                 Some(last.content.event_id.clone())
             };
-            let mut envelopes = Vec::with_capacity(decision.events.len());
-            for payload in &decision.events {
+            let mut envelopes = Vec::with_capacity(ordered_payloads.len());
+            for payload in &ordered_payloads {
                 let envelope = factory.build(
                     context,
                     stream_id,
@@ -506,8 +559,6 @@ where
                     payload: intent.payload.clone(),
                 })
                 .collect();
-            let resource_updates =
-                build_resource_updates(store, stream_id, policy, &decision.events, &context.actor)?;
             // Audit records always carry the real caller timestamp and a
             // real decision hash; stored bytes commit to these values.
             let audit_records: Vec<agentrsi_types::AuditRecord> = decision

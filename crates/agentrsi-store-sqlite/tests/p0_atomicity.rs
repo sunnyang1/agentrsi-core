@@ -109,14 +109,22 @@ fn ar_tx_01_every_table_failure_rolls_back_the_whole_commit() {
             .is_none());
         let tenant = TenantId::from_verified("research");
         let command_id = CommandId::from_verified(&cmd);
-        assert!(store.command_record(&tenant, &command_id).is_none());
-        assert!(store.decision_evidence(&tenant, &command_id).is_none());
+        assert!(store
+            .command_record(&tenant, &command_id)
+            .unwrap()
+            .is_none());
+        assert!(store
+            .decision_evidence(&tenant, &command_id)
+            .unwrap()
+            .is_none());
         assert!(store
             .audit_records()
+            .unwrap()
             .iter()
             .all(|a| a.audit_id.as_str() != audit));
         assert!(store
             .outbox()
+            .unwrap()
             .iter()
             .all(|m| !m.message_id.as_str().contains(&audit)));
         assert!(store
@@ -191,13 +199,19 @@ fn ar_tx_01_every_table_failure_rolls_back_the_whole_commit() {
             .version,
         StreamVersion(1)
     );
-    assert_eq!(store.audit_records().len(), 1);
-    assert_eq!(store.outbox().len(), 1);
+    assert_eq!(store.audit_records().unwrap().len(), 1);
+    assert_eq!(store.outbox().unwrap().len(), 1);
     assert!(store.resource_state("res-cmd-ok").unwrap().is_some());
     let tenant = TenantId::from_verified("research");
     let command_id = CommandId::from_verified("cmd-ok");
-    assert_eq!(store.command_record(&tenant, &command_id), Some(receipt));
-    assert!(store.decision_evidence(&tenant, &command_id).is_some());
+    assert_eq!(
+        store.command_record(&tenant, &command_id).unwrap(),
+        Some(receipt)
+    );
+    assert!(store
+        .decision_evidence(&tenant, &command_id)
+        .unwrap()
+        .is_some());
 }
 
 #[test]
@@ -214,6 +228,7 @@ fn ar_tx_02_reopen_persists_receipt_evidence_audit_outbox_and_resource() {
     let command_id = CommandId::from_verified("cmd-reopen");
     let receipt = reopened
         .command_record(&tenant, &command_id)
+        .unwrap()
         .expect("receipt after reopen");
     assert_eq!(receipt.command_id, command_id);
     assert_eq!(receipt.version, StreamVersion(1));
@@ -238,13 +253,16 @@ fn ar_tx_02_reopen_persists_receipt_evidence_audit_outbox_and_resource() {
             .head_hash,
         events[0].hash
     );
-    let evidence = reopened.decision_evidence(&tenant, &command_id).unwrap();
+    let evidence = reopened
+        .decision_evidence(&tenant, &command_id)
+        .unwrap()
+        .expect("stored decision evidence");
     let evidence: serde_json::Value = serde_json::from_slice(&evidence).unwrap();
     assert_eq!(evidence["outcome"], "accepted");
-    let audits = reopened.audit_records();
+    let audits = reopened.audit_records().unwrap();
     assert_eq!(audits.len(), 1);
     assert_eq!(audits[0].recorded_at, "2033-03-03T03:03:03Z");
-    let outbox = reopened.outbox();
+    let outbox = reopened.outbox().unwrap();
     assert_eq!(outbox.len(), 1);
     assert_eq!(reopened.pending_outbox_count().unwrap(), 1);
     let resource = reopened.resource_state("res-cmd-reopen").unwrap().unwrap();
@@ -295,8 +313,8 @@ fn ar_tx_02_reopen_persists_receipt_evidence_audit_outbox_and_resource() {
         ))
         .unwrap();
     assert!(replay.replay_from_cache);
-    assert_eq!(reopened.outbox().len(), 1);
-    assert_eq!(reopened.audit_records().len(), 1);
+    assert_eq!(reopened.outbox().unwrap().len(), 1);
+    assert_eq!(reopened.audit_records().unwrap().len(), 1);
     assert_eq!(reopened.pending_outbox_count().unwrap(), 0);
     drop(original);
 
@@ -405,6 +423,7 @@ fn ar_tx_03_concurrent_appenders_serialize_and_duplicates_replay() {
     assert_eq!(
         store
             .audit_records()
+            .unwrap()
             .iter()
             .filter(|a| a.audit_id.as_str() == "audit-dup")
             .count(),
@@ -413,6 +432,7 @@ fn ar_tx_03_concurrent_appenders_serialize_and_duplicates_replay() {
     assert_eq!(
         store
             .outbox()
+            .unwrap()
             .iter()
             .filter(|m| m.message_id.as_str().contains("audit-dup"))
             .count(),
@@ -480,7 +500,7 @@ fn ar_tx_04_rejected_commands_do_not_create_streams_or_heads() {
         store.append(conflicting).unwrap_err(),
         AppendError::DuplicateCommandDifferentPayload
     ));
-    assert_eq!(store.audit_records().len(), 1);
+    assert_eq!(store.audit_records().unwrap().len(), 1);
     assert!(store
         .head(&TenantId::from_verified("research"), &stream)
         .unwrap()
@@ -494,6 +514,7 @@ fn ar_tx_04_rejected_commands_do_not_create_streams_or_heads() {
     let tenant = TenantId::from_verified("research");
     assert!(store
         .command_record(&tenant, &CommandId::from_verified("cmd-bad"))
+        .unwrap()
         .is_none());
     assert_eq!(count_rows(&conn, "SELECT COUNT(*) FROM streams"), 0);
 }
@@ -506,10 +527,10 @@ fn ar_tx_05_outbox_is_committed_with_events_and_publish_lifecycle_is_idempotent(
     let req = full_request(&stream, "cmd-outbox", "audit-outbox");
     store.append(req.clone()).unwrap();
     assert_eq!(store.pending_outbox_count().unwrap(), 1);
-    assert_eq!(store.outbox().len(), 1);
+    assert_eq!(store.outbox().unwrap().len(), 1);
 
     // Publishing is idempotent: first timestamp is retained.
-    let outbox = store.outbox();
+    let outbox = store.outbox().unwrap();
     let id = outbox[0].message_id.to_string();
     store.mark_published(&id, "2035-01-01T00:00:00Z").unwrap();
     store.mark_published(&id, "2035-01-01T00:00:01Z").unwrap();
@@ -528,7 +549,7 @@ fn ar_tx_05_outbox_is_committed_with_events_and_publish_lifecycle_is_idempotent(
     // Replaying the command does not duplicate or resurrect the outbox row.
     let replay = store.append(req).unwrap();
     assert!(replay.replay_from_cache);
-    assert_eq!(store.outbox().len(), 1);
+    assert_eq!(store.outbox().unwrap().len(), 1);
     assert_eq!(store.pending_outbox_count().unwrap(), 0);
 
     // A second command's outbox row is independent and still pending.
@@ -568,7 +589,7 @@ fn ar_tx_05_outbox_is_committed_with_events_and_publish_lifecycle_is_idempotent(
         serde_json::json!({"k": "v2"}),
     )];
     store.append(req2).unwrap();
-    assert_eq!(store.outbox().len(), 2);
+    assert_eq!(store.outbox().unwrap().len(), 2);
     assert_eq!(store.pending_outbox_count().unwrap(), 1);
 }
 

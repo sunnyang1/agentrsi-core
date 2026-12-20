@@ -13,6 +13,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 use agentrsi_audit::{verify_jsonl, AuditMode, AuditReport, Keyring, VerifyOptions};
+use agentrsi_crypto::EventSigner;
 use agentrsi_engine::Aggregate;
 use agentrsi_governance::{
     DecisionContextSnapshot, GateEnv, TaskCommand, TaskState, DECISION_CONTEXT_SCHEMA_VERSION,
@@ -283,14 +284,14 @@ impl EventStore for BackendStore {
         }
     }
 
-    fn audit_records(&self) -> Vec<AuditRecord> {
+    fn audit_records(&self) -> Result<Vec<AuditRecord>, AppendError> {
         match self {
             Self::Memory(store) => store.audit_records(),
             Self::Sqlite(store) => store.audit_records(),
         }
     }
 
-    fn outbox(&self) -> Vec<OutboxMessage> {
+    fn outbox(&self) -> Result<Vec<OutboxMessage>, AppendError> {
         match self {
             Self::Memory(store) => store.outbox(),
             Self::Sqlite(store) => store.outbox(),
@@ -301,7 +302,7 @@ impl EventStore for BackendStore {
         &self,
         tenant: &TenantId,
         command_id: &agentrsi_types::CommandId,
-    ) -> Option<AppendReceipt> {
+    ) -> Result<Option<AppendReceipt>, AppendError> {
         match self {
             Self::Memory(store) => store.command_record(tenant, command_id),
             Self::Sqlite(store) => store.command_record(tenant, command_id),
@@ -312,7 +313,7 @@ impl EventStore for BackendStore {
         &self,
         tenant: &TenantId,
         command_id: &agentrsi_types::CommandId,
-    ) -> Option<Vec<u8>> {
+    ) -> Result<Option<Vec<u8>>, AppendError> {
         match self {
             Self::Memory(store) => store.decision_evidence(tenant, command_id),
             Self::Sqlite(store) => store.decision_evidence(tenant, command_id),
@@ -337,6 +338,7 @@ impl EventStore for BackendStore {
 struct SessionInner {
     store: BackendStore,
     keyring: Option<Keyring>,
+    signer: Option<EventSigner>,
 }
 
 impl SessionInner {
@@ -513,11 +515,12 @@ struct KernelSession {
 #[pymethods]
 impl KernelSession {
     #[new]
-    #[pyo3(signature = (db_path=None, journal_path=None, keyring_path=None))]
+    #[pyo3(signature = (db_path=None, journal_path=None, keyring_path=None, signing_key_path=None))]
     fn new(
         db_path: Option<String>,
         journal_path: Option<String>,
         keyring_path: Option<String>,
+        signing_key_path: Option<String>,
     ) -> PyResult<Self> {
         if journal_path.is_some() {
             return Err(PyValueError::new_err(
@@ -557,9 +560,87 @@ impl KernelSession {
                 }
                 None => None,
             };
+        let signer = match signing_key_path {
+            Some(path) => {
+                if path.trim().is_empty() {
+                    return Err(PyValueError::new_err("signing_key_path must not be empty"));
+                }
+                let text = std::fs::read_to_string(&path).map_err(|e| {
+                    PyValueError::new_err(format!("cannot read signing key {path}: {e}"))
+                })?;
+                let value: serde_json::Value = serde_json::from_str(&text).map_err(|e| {
+                    PyValueError::new_err(format!("invalid signing key JSON {path}: {e}"))
+                })?;
+                let signer_id = value
+                    .get("signer")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| {
+                        PyValueError::new_err(format!(
+                            "signing key {path} missing string field signer"
+                        ))
+                    })?;
+                let actor = agentrsi_types::ActorId::new(signer_id).map_err(|e| {
+                    PyValueError::new_err(format!("invalid signing key signer in {path}: {e}"))
+                })?;
+                let key_version = value
+                    .get("key_version")
+                    .and_then(|v| v.as_u64())
+                    .and_then(|v| u32::try_from(v).ok())
+                    .ok_or_else(|| {
+                        PyValueError::new_err(format!(
+                            "signing key {path} missing positive integer key_version"
+                        ))
+                    })?;
+                let secret_hex = value
+                    .get("private_key_hex")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| {
+                        PyValueError::new_err(format!(
+                            "signing key {path} missing string field private_key_hex"
+                        ))
+                    })?;
+                let signer =
+                    EventSigner::from_seed_hex(actor, key_version, secret_hex).map_err(|e| {
+                        PyValueError::new_err(format!("invalid signing key {path}: {e}"))
+                    })?;
+                if let Some(ring) = &keyring {
+                    let registered = ring
+                        .lookup(signer.signer().as_str(), signer.key_version())
+                        .ok_or_else(|| {
+                            PyValueError::new_err(format!(
+                                "keyring does not register signing key {}@v{}; refusing startup",
+                                signer.signer().as_str(),
+                                signer.key_version()
+                            ))
+                        })?;
+                    if *registered != signer.verifying_key() {
+                        return Err(PyValueError::new_err(format!(
+                            "keyring public key for {}@v{} does not match the signing key; refusing startup",
+                            signer.signer().as_str(),
+                            signer.key_version()
+                        )));
+                    }
+                }
+                Some(signer)
+            }
+            None => None,
+        };
         Ok(Self {
-            inner: Mutex::new(SessionInner { store, keyring }),
+            inner: Mutex::new(SessionInner {
+                store,
+                keyring,
+                signer,
+            }),
         })
+    }
+
+    /// signing_enabled() -> whether this session attaches event signatures
+    fn signing_enabled(&self) -> PyResult<bool> {
+        let inner = self
+            .inner
+            .lock()
+            .map_err(|_| PyValueError::new_err("kernel session lock poisoned"))?;
+        Ok(inner.signer.is_some())
     }
 
     /// keyring_len() -> number of loaded public keys (0 when unconfigured)
@@ -631,7 +712,16 @@ impl KernelSession {
 
         // 2. Idempotency lookup *before* version checks: a retry after the
         //    stream advanced must return the original recorded result.
-        if let Some(mut receipt) = store.command_record(&prepared.tenant, &prepared.command_id) {
+        let existing = match store.command_record(&prepared.tenant, &prepared.command_id) {
+            Ok(record) => record,
+            Err(error) => {
+                return Ok(rejected_json(
+                    "StoreError",
+                    &format!("store command read failed: {error}"),
+                ))
+            }
+        };
+        if let Some(mut receipt) = existing {
             let same_fingerprint = receipt.request_hash == prepared.request_hash
                 && receipt.stream_id == sid
                 && receipt.actor == prepared.actor
@@ -699,7 +789,10 @@ impl KernelSession {
         // 4. One shared runtime commit path (envelopes, fold check, receipt,
         //    evidence, audit, outbox and store transaction).
         let stream_digest = agentrsi_crypto::sha256(sid.as_str().as_bytes()).to_hex();
-        let factory = EnvelopeFactory::new(format!("evt-{}", &stream_digest[..12]));
+        let mut factory = EnvelopeFactory::new(format!("evt-{}", &stream_digest[..12]));
+        if let Some(signer) = &inner.signer {
+            factory = factory.with_signer(signer.clone());
+        }
         match commit_outcome(&state, &sid, outcome, &prepared, &policy, store, &factory) {
             Ok(mut result) => {
                 if result.outcome == CommandOutcome::Accepted {
@@ -764,8 +857,11 @@ impl KernelSession {
             .inner
             .lock()
             .map_err(|_| PyValueError::new_err("kernel session lock poisoned"))?;
-        serde_json::to_string(&inner.store.audit_records())
-            .map_err(|e| PyValueError::new_err(e.to_string()))
+        let records = inner
+            .store
+            .audit_records()
+            .map_err(|e| PyValueError::new_err(format!("store audit read failed: {e}")))?;
+        serde_json::to_string(&records).map_err(|e| PyValueError::new_err(e.to_string()))
     }
 
     /// outbox_json() -> JSON list of committed outbox messages
@@ -774,8 +870,11 @@ impl KernelSession {
             .inner
             .lock()
             .map_err(|_| PyValueError::new_err("kernel session lock poisoned"))?;
-        serde_json::to_string(&inner.store.outbox())
-            .map_err(|e| PyValueError::new_err(e.to_string()))
+        let messages = inner
+            .store
+            .outbox()
+            .map_err(|e| PyValueError::new_err(format!("store outbox read failed: {e}")))?;
+        serde_json::to_string(&messages).map_err(|e| PyValueError::new_err(e.to_string()))
     }
 
     /// state_json(stream_id, tenant="research") -> JSON folded from the Rust store
@@ -805,7 +904,11 @@ impl KernelSession {
             .inner
             .lock()
             .map_err(|_| PyValueError::new_err("kernel session lock poisoned"))?;
-        let value = match inner.store.command_record(&tenant, &command_id) {
+        let record = inner
+            .store
+            .command_record(&tenant, &command_id)
+            .map_err(|e| PyValueError::new_err(format!("store command read failed: {e}")))?;
+        let value = match record {
             Some(receipt) => receipt_json(&receipt),
             None => serde_json::Value::Null,
         };
@@ -822,7 +925,11 @@ impl KernelSession {
             .inner
             .lock()
             .map_err(|_| PyValueError::new_err("kernel session lock poisoned"))?;
-        let value = match inner.store.decision_evidence(&tenant, &command_id) {
+        let stored = inner
+            .store
+            .decision_evidence(&tenant, &command_id)
+            .map_err(|e| PyValueError::new_err(format!("store evidence read failed: {e}")))?;
+        let value = match stored {
             Some(bytes) => serde_json::from_slice::<serde_json::Value>(&bytes)
                 .map_err(|e| PyValueError::new_err(format!("invalid stored evidence: {e}")))?,
             None => serde_json::Value::Null,
@@ -863,4 +970,4 @@ fn agentrsi_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
 /// Binding contract version checked by Python on load so a stale `.pyd`
 /// build (pre-tenant-namespace or pre-ADR-011) fails closed instead of being
 /// silently used.
-pub const KERNEL_CONTRACT_VERSION: &str = "adr-011-tenant-scoped-v2";
+pub const KERNEL_CONTRACT_VERSION: &str = "adr-011-p1-signed-evidence-v3";

@@ -39,3 +39,11 @@ CI 矩阵 `ubuntu-latest` + `windows-latest` 运行同一套 `fmt`/`clippy`/work
 - 新增测试均为确定性输入：租户隔离使用固定 `tenant-a` / `tenant-b` 字符串、固定 `command_id` 与固定历史时间戳；迁移用例显式写入 v1 schema 行后重开数据库；CLI diff 交换用例只交换固定两条事件；Python 旧绑定拒绝用例显式删除 `KERNEL_CONTRACT_VERSION` 属性。不依赖宿主时区/locale/文件系统顺序。
 - CI（`.github/workflows/ci.yml`）已把 `p0_tenant_isolation`、SQLite `p0_tenant_isolation`、混合 verify 不出 pass、`audit diff --policy --mode hash_only` 正例与重排反例、以及新旧 binding 契约版本导入写入双平台步骤。
 - 云端实测（push `0e63c33`，run `50605651779`）：`test (ubuntu-latest)` success、`test (windows-latest)` success、`corpus-reproducibility` success（GitHub Actions API 查询结果），双平台均跑通新增探针与证据重生成步骤。
+
+## 6. P1 轮跨平台相关证据（2026-12-20）
+
+- Windows 本地全量复跑：Rust 工作区 **105 passed / 0 failed**（P1 新增 8：`p1_signed_evidence` 4、`p1_audit_coverage` 2、`p1_cli_signed_evidence` 2）；SQLite crate **19 passed / 0 failed**（新增 `p1_fault_semantics` 2）；Python 8 文件 **98 passed / 7 skipped**（新增 3 个 P1 用例）；`golden/canonical_digest.py` 仍输出 `9608943e7eddb252928af123bdaf6cc8b2102ca7c78e42fb96e22e2838b6c2`；`golden/shadow_report.py` 零分歧。
+- 确定性输入：签名测试使用固定测试种子（writer `0x57*32`、snapshot `0x58*32`，均为公开演练密钥），所有输入、时间戳与命令序列固定；读取故障测试只通过 SQLite 触发器/DROP/损坏固定字节构造；未知 schema 使用固定 `SchemaVersion(3)`。Ed25519（`ed25519-dalek`）与 SHA-256 输出跨平台一致。
+- 证据字节跨平台一致：`golden/generate_kernel_evidence.py` 显式 `newline="\n"`，`sign_runbook_snapshot` / `sign_runbook_checkpoint` 使用显式 `\n` 与 `serde_json::to_string_pretty`；`kernel_stream_v2.jsonl`、`kernel_policy.json`、`kernel_snapshot.json`、`kernel_keyring.json`、`checkpoint.json` 均为 LF，CI 在双平台重新生成后执行 `git diff --exit-code -- <evidence files>`，任一平台字节不同即失败。
+- CI（`.github/workflows/ci.yml`）已把 P1 套件（`p1_signed_evidence`、`p1_audit_coverage`、`p1_cli_signed_evidence`、SQLite `p1_fault_semantics`）、签名证据重生成与零 diff 校验、以及带 keyring 的 full verify/replay/diff 正例、无 keyring 与无 provenance 快照反例写入 ubuntu/windows 双平台。
+- 云端 CI 结果：push 后由 GitHub Actions 实际运行观察（见 README §4.6 与后续记录，不预先声称通过）。

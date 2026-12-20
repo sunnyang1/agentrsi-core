@@ -340,6 +340,28 @@ pub fn verify_stream(
         } else {
             None
         };
+        if event.content.schema_version != agentrsi_types::SchemaVersion::V2 {
+            report.status = AuditStatus::Unsupported;
+            report.projection_summary.consistent = false;
+            report.first_divergence = Some(FirstDivergence {
+                event_id: event.content.event_id.to_string(),
+                stream_version: event.content.stream_version,
+                expected_hash: event.hash,
+                actual_hash: event.hash,
+                expected_state: "schema_v2".into(),
+                actual_state: format!("schema_v{}", event.content.schema_version.0),
+                error_code: "unsupported_schema_version".into(),
+                explanation: format!(
+                    "unsupported event schema_version {}; refusing to verify",
+                    event.content.schema_version.0
+                ),
+            });
+            report.evidence_gap = Some(format!(
+                "unsupported_schema_version:{}",
+                event.content.schema_version.0
+            ));
+            return Ok(report);
+        }
         if let Some((code, expected, actual)) = divergence {
             report.status = AuditStatus::Fail;
             report.first_divergence = Some(FirstDivergence {

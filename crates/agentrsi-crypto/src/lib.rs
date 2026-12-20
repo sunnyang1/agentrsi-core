@@ -139,6 +139,69 @@ pub fn sign_event_hash_for(
     }
 }
 
+/// Event signing identity held by the runtime / binding boundary. The private
+/// key never enters the event store: only the resulting `EventSignature` is
+/// persisted with the envelope.
+#[derive(Clone)]
+pub struct EventSigner {
+    signer: agentrsi_types::ActorId,
+    key_version: u32,
+    key: SigningKey,
+}
+
+impl EventSigner {
+    pub fn new(signer: agentrsi_types::ActorId, key_version: u32, key: SigningKey) -> Self {
+        Self {
+            signer,
+            key_version,
+            key,
+        }
+    }
+
+    /// Build from a 64-char lowercase/uppercase hex-ed25519 secret seed.
+    pub fn from_seed_hex(
+        signer: agentrsi_types::ActorId,
+        key_version: u32,
+        secret_hex: &str,
+    ) -> Result<Self, CryptoError> {
+        if signer.as_str().trim().is_empty() {
+            return Err(CryptoError::InvalidKey(
+                "signer id must not be empty".into(),
+            ));
+        }
+        if key_version == 0 {
+            return Err(CryptoError::InvalidKey("key_version must be >= 1".into()));
+        }
+        let seed = decode_hex_fixed::<32>(secret_hex)
+            .map_err(|e| CryptoError::InvalidKey(format!("bad secret seed: {e}")))?;
+        Ok(Self::new(
+            signer,
+            key_version,
+            SigningKey::from_bytes(&seed),
+        ))
+    }
+
+    pub fn signer(&self) -> &agentrsi_types::ActorId {
+        &self.signer
+    }
+
+    pub fn key_version(&self) -> u32 {
+        self.key_version
+    }
+
+    pub fn verifying_key(&self) -> VerifyingKey {
+        self.key.verifying_key()
+    }
+
+    pub fn public_key_hex(&self) -> String {
+        hex_encode(self.verifying_key().as_bytes())
+    }
+
+    pub fn sign_event_hash(&self, hash: Hash256) -> EventSignature {
+        sign_event_hash_for(&self.key, self.signer.clone(), self.key_version, hash)
+    }
+}
+
 pub fn verify_event_signature(
     public_key: &VerifyingKey,
     signature: &EventSignature,

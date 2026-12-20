@@ -1050,70 +1050,93 @@ impl EventStore for SqliteEventStore {
         Ok(receipt)
     }
 
-    fn audit_records(&self) -> Vec<AuditRecord> {
-        let Ok(conn) = self.conn.lock() else {
-            return Vec::new();
-        };
-        let Ok(mut stmt) = conn.prepare("SELECT record_bytes FROM audit_records ORDER BY rowid")
-        else {
-            return Vec::new();
-        };
-        let Ok(rows) = stmt.query_map([], |row| row.get::<_, Vec<u8>>(0)) else {
-            return Vec::new();
-        };
-        rows.filter_map(|r| r.ok())
-            .filter_map(|bytes| serde_json::from_slice(&bytes).ok())
-            .collect()
+    fn audit_records(&self) -> Result<Vec<AuditRecord>, AppendError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppendError::StorageUnavailable)?;
+        let mut stmt = conn
+            .prepare("SELECT record_bytes FROM audit_records ORDER BY rowid")
+            .map_err(map_sqlite)?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, Vec<u8>>(0))
+            .map_err(map_sqlite)?;
+        let mut out = Vec::new();
+        for row in rows {
+            let bytes = row.map_err(map_sqlite)?;
+            let record = serde_json::from_slice::<AuditRecord>(&bytes)
+                .map_err(|e| AppendError::Other(format!("corrupt persisted audit record: {e}")))?;
+            out.push(record);
+        }
+        Ok(out)
     }
 
-    fn outbox(&self) -> Vec<OutboxMessage> {
-        let Ok(conn) = self.conn.lock() else {
-            return Vec::new();
-        };
-        let Ok(mut stmt) = conn.prepare(
-            "SELECT message_id, stream_id, stream_version, destination, payload_bytes FROM outbox ORDER BY rowid",
-        ) else {
-            return Vec::new();
-        };
-        let Ok(rows) = stmt.query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, i64>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, Vec<u8>>(4)?,
-            ))
-        }) else {
-            return Vec::new();
-        };
-        rows.filter_map(|r| r.ok())
-            .map(
-                |(id, stream, version, destination, payload)| OutboxMessage {
-                    message_id: agentrsi_types::EventId::from_verified(id),
-                    stream_id: StreamId::from_verified(stream),
-                    stream_version: StreamVersion(version as u64),
-                    destination,
-                    payload: serde_json::from_slice(&payload).unwrap_or(serde_json::Value::Null),
-                },
+    fn outbox(&self) -> Result<Vec<OutboxMessage>, AppendError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppendError::StorageUnavailable)?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT message_id, stream_id, stream_version, destination, payload_bytes FROM outbox ORDER BY rowid",
             )
-            .collect()
+            .map_err(map_sqlite)?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, Vec<u8>>(4)?,
+                ))
+            })
+            .map_err(map_sqlite)?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, stream, version, destination, payload) = row.map_err(map_sqlite)?;
+            let payload = serde_json::from_slice::<serde_json::Value>(&payload).map_err(|e| {
+                AppendError::Other(format!("corrupt persisted outbox payload {id}: {e}"))
+            })?;
+            out.push(OutboxMessage {
+                message_id: agentrsi_types::EventId::from_verified(id),
+                stream_id: StreamId::from_verified(stream),
+                stream_version: StreamVersion(version as u64),
+                destination,
+                payload,
+            });
+        }
+        Ok(out)
     }
 
-    fn command_record(&self, tenant: &TenantId, command_id: &CommandId) -> Option<AppendReceipt> {
-        let conn = self.conn.lock().ok()?;
-        lookup_command_locked(&conn, tenant, command_id).unwrap_or_default()
+    fn command_record(
+        &self,
+        tenant: &TenantId,
+        command_id: &CommandId,
+    ) -> Result<Option<AppendReceipt>, AppendError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppendError::StorageUnavailable)?;
+        lookup_command_locked(&conn, tenant, command_id)
     }
 
-    fn decision_evidence(&self, tenant: &TenantId, command_id: &CommandId) -> Option<Vec<u8>> {
-        let conn = self.conn.lock().ok()?;
+    fn decision_evidence(
+        &self,
+        tenant: &TenantId,
+        command_id: &CommandId,
+    ) -> Result<Option<Vec<u8>>, AppendError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppendError::StorageUnavailable)?;
         conn.query_row(
             "SELECT evidence_bytes FROM decision_evidence WHERE tenant_id = ?1 AND command_id = ?2",
             params![tenant.as_str(), command_id.as_str()],
             |row| row.get::<_, Vec<u8>>(0),
         )
         .optional()
-        .ok()
-        .flatten()
+        .map_err(map_sqlite)
     }
 
     fn resource_state(&self, resource_id: &str) -> Result<Option<ResourceState>, AppendError> {
@@ -1369,13 +1392,15 @@ mod tests {
                 &TenantId::from_verified("research"),
                 &CommandId::from_verified("cmd-1"),
             )
-            .unwrap();
+            .unwrap()
+            .expect("command record");
         assert_eq!(record.decision_hash, Hash256::from_bytes([7; 32]));
         assert!(store
             .decision_evidence(
                 &TenantId::from_verified("research"),
                 &CommandId::from_verified("cmd-1")
             )
+            .unwrap()
             .is_some());
     }
 

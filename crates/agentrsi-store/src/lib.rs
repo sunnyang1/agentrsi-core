@@ -40,15 +40,26 @@ pub trait EventStore: Send + Sync {
 
     fn append(&self, request: AppendRequest) -> Result<AppendReceipt, AppendError>;
 
-    fn audit_records(&self) -> Vec<AuditRecord>;
+    /// Read failures are explicit errors, never silently degraded into an
+    /// empty collection (ADR-011 §11.2).
+    fn audit_records(&self) -> Result<Vec<AuditRecord>, AppendError>;
 
-    fn outbox(&self) -> Vec<OutboxMessage>;
+    fn outbox(&self) -> Result<Vec<OutboxMessage>, AppendError>;
 
-    /// Recorded command processing result (accepted or rejected).
-    fn command_record(&self, tenant: &TenantId, command_id: &CommandId) -> Option<AppendReceipt>;
+    /// Recorded command processing result (accepted or rejected). A storage
+    /// failure is an error, distinct from `Ok(None)` (unknown command).
+    fn command_record(
+        &self,
+        tenant: &TenantId,
+        command_id: &CommandId,
+    ) -> Result<Option<AppendReceipt>, AppendError>;
 
     /// Canonical decision evidence JSON bytes stored with the command.
-    fn decision_evidence(&self, tenant: &TenantId, command_id: &CommandId) -> Option<Vec<u8>>;
+    fn decision_evidence(
+        &self,
+        tenant: &TenantId,
+        command_id: &CommandId,
+    ) -> Result<Option<Vec<u8>>, AppendError>;
 
     fn resource_state(&self, resource_id: &str) -> Result<Option<ResourceState>, AppendError>;
 
@@ -452,36 +463,50 @@ impl EventStore for InMemoryEventStore {
         Ok(receipt)
     }
 
-    fn audit_records(&self) -> Vec<AuditRecord> {
-        self.inner
+    fn audit_records(&self) -> Result<Vec<AuditRecord>, AppendError> {
+        let inner = self
+            .inner
             .read()
-            .map(|inner| inner.audit.clone())
-            .unwrap_or_default()
+            .map_err(|_| AppendError::StorageUnavailable)?;
+        Ok(inner.audit.clone())
     }
 
-    fn outbox(&self) -> Vec<OutboxMessage> {
-        self.inner
+    fn outbox(&self) -> Result<Vec<OutboxMessage>, AppendError> {
+        let inner = self
+            .inner
             .read()
-            .map(|inner| inner.outbox.clone())
-            .unwrap_or_default()
+            .map_err(|_| AppendError::StorageUnavailable)?;
+        Ok(inner.outbox.clone())
     }
 
-    fn command_record(&self, tenant: &TenantId, command_id: &CommandId) -> Option<AppendReceipt> {
-        self.inner.read().ok().and_then(|inner| {
-            inner
-                .commands
-                .get(&(tenant.clone(), command_id.clone()))
-                .cloned()
-        })
+    fn command_record(
+        &self,
+        tenant: &TenantId,
+        command_id: &CommandId,
+    ) -> Result<Option<AppendReceipt>, AppendError> {
+        let inner = self
+            .inner
+            .read()
+            .map_err(|_| AppendError::StorageUnavailable)?;
+        Ok(inner
+            .commands
+            .get(&(tenant.clone(), command_id.clone()))
+            .cloned())
     }
 
-    fn decision_evidence(&self, tenant: &TenantId, command_id: &CommandId) -> Option<Vec<u8>> {
-        self.inner.read().ok().and_then(|inner| {
-            inner
-                .decision_evidence
-                .get(&(tenant.clone(), command_id.clone()))
-                .cloned()
-        })
+    fn decision_evidence(
+        &self,
+        tenant: &TenantId,
+        command_id: &CommandId,
+    ) -> Result<Option<Vec<u8>>, AppendError> {
+        let inner = self
+            .inner
+            .read()
+            .map_err(|_| AppendError::StorageUnavailable)?;
+        Ok(inner
+            .decision_evidence
+            .get(&(tenant.clone(), command_id.clone()))
+            .cloned())
     }
 
     fn resource_state(&self, resource_id: &str) -> Result<Option<ResourceState>, AppendError> {
@@ -625,6 +650,7 @@ mod tests {
                 &TenantId::from_verified("research"),
                 &CommandId::from_verified("cmd-1")
             )
+            .unwrap()
             .is_some());
     }
 

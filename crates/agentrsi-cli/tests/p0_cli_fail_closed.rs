@@ -475,6 +475,8 @@ fn cli_diff_is_fail_closed_for_missing_invalid_snapshot_and_head_mismatch() {
             wrong_head.to_str().unwrap(),
             "--keyring",
             ring.to_str().unwrap(),
+            "--mode",
+            "hash_only",
         ],
         Some(&jsonl),
     );
@@ -497,6 +499,8 @@ fn cli_diff_is_fail_closed_for_missing_invalid_snapshot_and_head_mismatch() {
             matching.to_str().unwrap(),
             "--keyring",
             ring.to_str().unwrap(),
+            "--mode",
+            "hash_only",
         ],
         Some(&jsonl),
     );

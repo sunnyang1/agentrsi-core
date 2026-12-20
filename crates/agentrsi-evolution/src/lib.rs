@@ -378,6 +378,58 @@ pub fn verify_checkpoint_signature(
     .map_err(|_| EvolutionError::Approval("checkpoint witness signature invalid".into()))
 }
 
+/// Domain-separated snapshot provenance message. Length-prefixes the stream
+/// id so no two (stream_id, version, head) triples share an encoding.
+pub fn snapshot_signing_message(
+    stream_id: &str,
+    stream_version: u64,
+    head_hash: Hash256,
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(agentrsi_codec::SNAPSHOT_DOMAIN_V2);
+    out.extend_from_slice(&(stream_id.len() as u64).to_be_bytes());
+    out.extend_from_slice(stream_id.as_bytes());
+    out.extend_from_slice(&stream_version.to_be_bytes());
+    out.extend_from_slice(head_hash.as_bytes());
+    out
+}
+
+/// Sign a snapshot provenance claim binding stream id, version and head.
+pub fn sign_snapshot(
+    stream_id: &str,
+    stream_version: u64,
+    head_hash: Hash256,
+    key: &ed25519_dalek::SigningKey,
+    signer: ActorId,
+    key_version: u32,
+) -> EventSignature {
+    let signature = key.sign(&snapshot_signing_message(
+        stream_id,
+        stream_version,
+        head_hash,
+    ));
+    EventSignature {
+        signer,
+        key_version,
+        signature_hex: agentrsi_crypto::signature_hex(&signature),
+    }
+}
+
+pub fn verify_snapshot_signature(
+    key: &VerifyingKey,
+    stream_id: &str,
+    stream_version: u64,
+    head_hash: Hash256,
+    signature: &EventSignature,
+) -> Result<(), EvolutionError> {
+    let bytes = hex_decode_64(&signature.signature_hex)?;
+    key.verify(
+        &snapshot_signing_message(stream_id, stream_version, head_hash),
+        &Signature::from_bytes(&bytes),
+    )
+    .map_err(|_| EvolutionError::Approval("snapshot provenance signature invalid".into()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

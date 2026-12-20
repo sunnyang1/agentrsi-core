@@ -223,12 +223,13 @@ fn ar_ten_02_memory_same_command_id_rejections_have_isolated_receipts_and_audits
                 &TenantId::from_verified(tenant),
                 &CommandId::from_verified("cmd-reject-same"),
             )
+            .unwrap()
             .expect("rejected receipt persisted for this tenant");
         assert_eq!(record.decision_hash, rejected.decision_hash);
         assert_eq!(record.outcome, CommandOutcome::Rejected);
     }
 
-    let audit = store.audit_records();
+    let audit = store.audit_records().unwrap();
     assert_eq!(
         audit.len(),
         2,

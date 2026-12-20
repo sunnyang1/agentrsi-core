@@ -1,0 +1,14 @@
+{
+  "keys": [
+    {
+      "key_version": 1,
+      "public_key": "c84069fa2216c6edc1d52ca83aa11c267dd5440afa526090ca43ebd0ca86a9cf",
+      "signer": "did:key:runbook-writer"
+    },
+    {
+      "key_version": 1,
+      "public_key": "dac31ebca159d283f8341fd90d7fa1cd95bf5eccab657f7952662e67e56afbe3",
+      "signer": "did:key:runbook-snapshot"
+    }
+  ]
+}

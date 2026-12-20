@@ -11,7 +11,9 @@ The events come from the Rust KernelSession commit path, never from Python.
 from __future__ import annotations
 
 import json
+import os
 import sys
+import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -24,6 +26,11 @@ from adl_lite.kernel_authority import _policy  # noqa: E402
 from adl_lite.maat.anchor import AnchorSpec  # noqa: E402
 
 STREAM = "task:runbook-v2"
+# Public, non-secret test-only writer key (must match sign_runbook_snapshot.rs
+# which registers the matching public key in evidence/kernel_keyring.json).
+WRITER_SIGNER = "did:key:runbook-writer"
+WRITER_KEY_VERSION = 1
+WRITER_SEED_HEX = "57" * 32
 
 STEPS = [
     (
@@ -69,7 +76,18 @@ STEPS = [
 def main() -> None:
     anchor = AnchorSpec(created_at="2026-01-01T00:00:00Z")
     policy = _policy(anchor)
-    session = kernel.KernelSession()
+    signing_key = {
+        "signer": WRITER_SIGNER,
+        "key_version": WRITER_KEY_VERSION,
+        "private_key_hex": WRITER_SEED_HEX,
+    }
+    fd, signing_key_path = tempfile.mkstemp(prefix="agentrsi-drill-signer-", suffix=".json")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(signing_key, handle)
+        session = kernel.KernelSession(signing_key_path=signing_key_path)
+    finally:
+        os.unlink(signing_key_path)
     for index, (command, actor) in enumerate(STEPS):
         context = {
             "command_id": f"cmd-runbook-{index}",
@@ -93,13 +111,21 @@ def main() -> None:
 
     events = json.loads(session.stream_events_json(STREAM))
     head = json.loads(session.head_json(STREAM))
+    for event in events:
+        signatures = event.get("signatures") or []
+        if len(signatures) != 1 or signatures[0].get("signer") != WRITER_SIGNER:
+            raise SystemExit(f"unsigned/unexpected event signature: {event}")
     evidence = CORE / "evidence"
     evidence.mkdir(parents=True, exist_ok=True)
     (evidence / "kernel_stream_v2.jsonl").write_text(
-        "\n".join(json.dumps(e, sort_keys=True) for e in events) + "\n", encoding="utf-8"
+        "\n".join(json.dumps(e, sort_keys=True) for e in events) + "\n",
+        encoding="utf-8",
+        newline="\n",
     )
     (evidence / "kernel_policy.json").write_text(
-        json.dumps(policy, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        json.dumps(policy, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+        newline="\n",
     )
     (evidence / "kernel_snapshot.json").write_text(
         json.dumps(
@@ -113,6 +139,7 @@ def main() -> None:
         )
         + "\n",
         encoding="utf-8",
+        newline="\n",
     )
     print(json.dumps({
         "stream": STREAM,

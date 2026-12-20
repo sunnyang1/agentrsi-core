@@ -225,6 +225,7 @@ fn ar_ten_05_sqlite_same_command_id_rejection_audits_are_tenant_scoped() {
                 &TenantId::from_verified(tenant),
                 &CommandId::from_verified("cmd-reject-same"),
             )
+            .unwrap()
             .expect("rejected receipt persisted per tenant");
         assert_eq!(record.decision_hash, Hash256::from_bytes([2; 32]));
         // Second identical replay is idempotent within the tenant.
@@ -239,7 +240,7 @@ fn ar_ten_05_sqlite_same_command_id_rejection_audits_are_tenant_scoped() {
         assert!(replay.replay_from_cache);
     }
 
-    let audits = store.audit_records();
+    let audits = store.audit_records().unwrap();
     assert_eq!(audits.len(), 2, "one audit record per tenant rejection");
     assert!(audits.iter().all(|a| a.audit_id.as_str() == "audit-shared"));
 }
@@ -374,7 +375,7 @@ fn ar_ten_06_sqlite_legacy_v1_schema_migrates_into_tenant_namespace() {
         .unwrap();
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].hash, legacy.hash);
-    let audits = store.audit_records();
+    let audits = store.audit_records().unwrap();
     assert_eq!(audits.len(), 1);
     assert_eq!(audits[0].audit_id.as_str(), "audit-legacy");
     // Other tenants remain isolated from the migrated rows.

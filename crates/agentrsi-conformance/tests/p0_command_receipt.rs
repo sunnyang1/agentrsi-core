@@ -162,7 +162,7 @@ fn ar_id_01_retry_after_state_advance_returns_original_receipt_and_events() {
         store.stream_len(&TenantId::from_verified("research"), &stream),
         1
     );
-    assert_eq!(store.outbox().len(), 1);
+    assert_eq!(store.outbox().unwrap().len(), 1);
 
     let c2 = context("cmd-claim", "worker", "research", 1, policy_ref(1));
     let second = accepted(exec(&store, &stream, claim_cmd(), &c2, &p));
@@ -171,7 +171,7 @@ fn ar_id_01_retry_after_state_advance_returns_original_receipt_and_events() {
         store.stream_len(&TenantId::from_verified("research"), &stream),
         2
     );
-    assert_eq!(store.outbox().len(), 2);
+    assert_eq!(store.outbox().unwrap().len(), 2);
 
     // The stream has advanced to v2, but the original v0 context still
     // replays the recorded v1 result instead of returning VersionConflict.
@@ -185,8 +185,12 @@ fn ar_id_01_retry_after_state_advance_returns_original_receipt_and_events() {
         2,
         "replay must not write events"
     );
-    assert_eq!(store.outbox().len(), 2, "replay must not write outbox rows");
-    assert_eq!(store.audit_records().len(), 0);
+    assert_eq!(
+        store.outbox().unwrap().len(),
+        2,
+        "replay must not write outbox rows"
+    );
+    assert_eq!(store.audit_records().unwrap().len(), 0);
 
     // execute_on_stream shares the same receipt semantics.
     let receipt = execute_on_stream(
@@ -216,7 +220,7 @@ fn ar_id_02_different_payload_stream_actor_tenant_or_policy_is_rejected() {
     let c1 = context("cmd-1", "planner", "research", 0, policy_ref(1));
     accepted(exec(&store, &stream, create_cmd("first"), &c1, &p));
     let events_before = store.stream_len(&TenantId::from_verified("research"), &stream);
-    let outbox_before = store.outbox().len();
+    let outbox_before = store.outbox().unwrap().len();
 
     // Different payload, same tenant+command id.
     let err = exec(&store, &stream, create_cmd("other"), &c1, &p).unwrap_err();
@@ -258,7 +262,7 @@ fn ar_id_02_different_payload_stream_actor_tenant_or_policy_is_rejected() {
         store.stream_len(&TenantId::from_verified("research"), &stream),
         events_before
     );
-    assert_eq!(store.outbox().len(), outbox_before);
+    assert_eq!(store.outbox().unwrap().len(), outbox_before);
 
     // Same command id in another tenant is a separate namespace.
     let other_tenant_stream = StreamId::task("id-02c");
@@ -285,12 +289,14 @@ fn ar_id_02_different_payload_stream_actor_tenant_or_policy_is_rejected() {
             &TenantId::from_verified("research"),
             &CommandId::from_verified("cmd-1"),
         )
+        .unwrap()
         .unwrap();
     let other_record = store
         .command_record(
             &TenantId::from_verified("other"),
             &CommandId::from_verified("cmd-1"),
         )
+        .unwrap()
         .unwrap();
     assert_ne!(research_record.stream_id, other_record.stream_id);
 }
@@ -330,6 +336,7 @@ fn ar_id_03_rejected_retry_returns_same_rejection_even_after_state_changes() {
             &TenantId::from_verified("research"),
             &CommandId::from_verified("cmd-invalid-validate"),
         )
+        .unwrap()
         .expect("rejected command record");
     assert_eq!(record.outcome, CommandOutcome::Rejected);
     assert_eq!(record.decision_hash, rejected.decision_hash);
@@ -342,6 +349,7 @@ fn ar_id_03_rejected_retry_returns_same_rejection_even_after_state_changes() {
                 &TenantId::from_verified("research"),
                 &CommandId::from_verified("cmd-invalid-validate"),
             )
+            .unwrap()
             .expect("decision evidence stored"),
     )
     .unwrap();
@@ -430,6 +438,7 @@ fn ar_id_04_rejected_command_retry_after_advance_via_execute_on_stream() {
             &TenantId::from_verified("research"),
             &CommandId::from_verified("cmd-reject"),
         )
+        .unwrap()
         .expect("rejection record");
     assert_eq!(record.outcome, CommandOutcome::Rejected);
 
@@ -478,6 +487,7 @@ fn ar_id_04_rejected_command_retry_after_advance_via_execute_on_stream() {
             &TenantId::from_verified("research"),
             &CommandId::from_verified("cmd-reject"),
         )
+        .unwrap()
         .unwrap();
     assert_eq!(after.decision_hash, record.decision_hash);
 }
@@ -496,9 +506,10 @@ fn ar_id_05_receipt_carries_real_timestamp_and_rejection_evidence() {
             &TenantId::from_verified("research"),
             &CommandId::from_verified("cmd-ts"),
         )
+        .unwrap()
         .unwrap();
     assert_eq!(record.recorded_at, "2030-05-06T07:08:09Z");
-    let audits = store.audit_records();
+    let audits = store.audit_records().unwrap();
     assert_eq!(audits.len(), 1);
     assert_eq!(audits[0].recorded_at, "2030-05-06T07:08:09Z");
     assert_eq!(audits[0].decision_hash, result.decision_hash);
@@ -509,6 +520,7 @@ fn ar_id_05_receipt_carries_real_timestamp_and_rejection_evidence() {
                 &TenantId::from_verified("research"),
                 &CommandId::from_verified("cmd-ts"),
             )
+            .unwrap()
             .unwrap(),
     )
     .unwrap();
@@ -534,6 +546,7 @@ fn ar_id_06_empty_timestamp_is_rejected_and_writes_nothing() {
             &TenantId::from_verified("research"),
             &CommandId::from_verified("cmd-empty-ts")
         )
+        .unwrap()
         .is_none());
 }
 
@@ -556,13 +569,14 @@ fn ar_id_07_same_command_receipt_is_reusable_across_commands_without_writes() {
         store.stream_len(&TenantId::from_verified("research"), &stream),
         2
     );
-    assert_eq!(store.outbox().len(), 2);
+    assert_eq!(store.outbox().unwrap().len(), 2);
     assert_eq!(
         store
             .command_record(
                 &TenantId::from_verified("research"),
                 &CommandId::from_verified("cmd-c")
             )
+            .unwrap()
             .unwrap()
             .version,
         first.receipt.version

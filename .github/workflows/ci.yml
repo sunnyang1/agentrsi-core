@@ -36,18 +36,19 @@ jobs:
         run: |
           cargo clippy --workspace --all-targets -- -D warnings
           cargo clippy --manifest-path crates/agentrsi-store-sqlite/Cargo.toml --all-targets -- -D warnings
-      - name: Test (all crates, includes P0 receipt/governance/audit/CLI suites)
+      - name: Test (all crates, includes P0/P1 receipt/governance/audit/CLI suites)
         run: cargo test --workspace --all-targets
-      - name: P0 adversarial suites (explicit)
+      - name: P0/P1 adversarial suites (explicit)
         run: |
           cargo test -p agentrsi-conformance --test p0_command_receipt --test p0_governance_parity --test p0_audit_fail_closed --test p0_tenant_isolation
-          cargo test -p agentrsi-cli --test p0_cli_fail_closed
+          cargo test -p agentrsi-conformance --test p1_signed_evidence --test p1_audit_coverage
+          cargo test -p agentrsi-cli --test p0_cli_fail_closed --test p1_cli_signed_evidence
       - name: Golden vectors and corpus
         run: cargo test -p agentrsi-conformance
-      - name: SQLite store (atomicity, crash rollback, concurrency; both platforms)
+      - name: SQLite store (atomicity, crash rollback, concurrency, fault semantics; both platforms)
         run: |
           cargo test --manifest-path crates/agentrsi-store-sqlite/Cargo.toml
-          cargo test --manifest-path crates/agentrsi-store-sqlite/Cargo.toml --test p0_store_contract --test p0_atomicity --test p0_tenant_isolation
+          cargo test --manifest-path crates/agentrsi-store-sqlite/Cargo.toml --test p0_store_contract --test p0_atomicity --test p0_tenant_isolation --test p1_fault_semantics
       - name: PyO3 binding build from current commit (exports fixtures)
         run: cargo build -p agentrsi-py
       - name: PyO3 wheel build and import
@@ -76,12 +77,17 @@ jobs:
         run: |
           PYMOD=$(python golden/binding_path.py)
           PYTHONPATH="$PYMOD" python golden/shadow_report.py
-      - name: Regenerate KernelSession evidence (V2 stream)
+      - name: Regenerate KernelSession evidence (signed V2 stream, snapshot provenance, checkpoint)
         shell: bash
         run: |
           PYMOD=$(python golden/binding_path.py)
           PYTHONPATH="$PYMOD" python golden/generate_kernel_evidence.py
+          cargo run -p agentrsi-evolution --example sign_runbook_snapshot
           cargo run -p agentrsi-evolution --example sign_runbook_checkpoint
+          git diff --exit-code -- \
+            evidence/kernel_stream_v2.jsonl evidence/kernel_policy.json \
+            evidence/kernel_snapshot.json evidence/kernel_keyring.json \
+            evidence/checkpoint.json evidence/checkpoint_keyring.json
       - name: Cross-platform canonical digest
         shell: bash
         run: |
@@ -102,7 +108,41 @@ jobs:
           # Rust-authored multi-event stream: policy + explicit legacy mode
           "$BIN" audit verify --store evidence/kernel_stream_v2.jsonl --policy evidence/kernel_policy.json --mode hash_only
           "$BIN" audit replay --stream task:runbook-v2 --policy evidence/kernel_policy.json --mode hash_only < evidence/kernel_stream_v2.jsonl
-          "$BIN" audit diff --stream task:runbook-v2 --snapshot evidence/kernel_snapshot.json --policy evidence/kernel_policy.json --mode hash_only < evidence/kernel_stream_v2.jsonl
+          "$BIN" audit diff --stream task:runbook-v2 --snapshot evidence/kernel_snapshot.json --policy evidence/kernel_policy.json --mode hash_only < evidence/kernel_stream_v2.jsonl | tee hash_only_diff.json
+          grep -q '"consistent":true' hash_only_diff.json
+          grep -q '"snapshot_provenance":"not_verified_hash_only"' hash_only_diff.json
+          # Signed full mode: every event signature and the snapshot provenance verify against the keyring
+          "$BIN" audit verify --store evidence/kernel_stream_v2.jsonl --policy evidence/kernel_policy.json --keyring evidence/kernel_keyring.json | tee full_verify.json
+          grep -q '"status":"pass"' full_verify.json
+          grep -q '"verified":5' full_verify.json
+          "$BIN" audit replay --stream task:runbook-v2 --policy evidence/kernel_policy.json --keyring evidence/kernel_keyring.json < evidence/kernel_stream_v2.jsonl
+          "$BIN" audit diff --stream task:runbook-v2 --snapshot evidence/kernel_snapshot.json --policy evidence/kernel_policy.json --keyring evidence/kernel_keyring.json < evidence/kernel_stream_v2.jsonl | tee full_diff.json
+          grep -q '"consistent":true' full_diff.json
+          grep -q '"snapshot_authentic":true' full_diff.json
+          grep -q '"snapshot_provenance":"verified"' full_diff.json
+          # Full mode without keyring and unsigned snapshot provenance must fail closed
+          if "$BIN" audit verify --store evidence/kernel_stream_v2.jsonl --policy evidence/kernel_policy.json > missing_keyring.json; then
+            echo "expected full verify without keyring to fail" >&2
+            exit 1
+          fi
+          grep -q '"status":"missing_evidence"' missing_keyring.json
+          if grep -q '"status":"pass"' missing_keyring.json; then
+            echo "full verify without keyring printed pass" >&2
+            exit 1
+          fi
+          if "$BIN" audit diff --stream task:runbook-v2 --snapshot evidence/kernel_snapshot.json --policy evidence/kernel_policy.json < evidence/kernel_stream_v2.jsonl > full_diff_missing.json; then
+            echo "expected full diff without keyring to fail" >&2
+            exit 1
+          fi
+          grep -q '"consistent":false' full_diff_missing.json
+          grep -q '"snapshot_provenance":"missing_key"' full_diff_missing.json
+          python -c "import json; s=json.load(open('evidence/kernel_snapshot.json')); s.pop('provenance', None); json.dump(s, open('unsigned_snapshot.json', 'w'))"
+          if "$BIN" audit diff --stream task:runbook-v2 --snapshot unsigned_snapshot.json --policy evidence/kernel_policy.json --keyring evidence/kernel_keyring.json < evidence/kernel_stream_v2.jsonl > unsigned_diff.json; then
+            echo "expected full diff with unsigned snapshot to fail" >&2
+            exit 1
+          fi
+          grep -q '"consistent":false' unsigned_diff.json
+          grep -q 'snapshot_unsigned' unsigned_diff.json
           # Mixed valid + malformed JSONL: exit 1 and stdout must never contain a pass line
           { cat evidence/kernel_stream_v2.jsonl; printf '{"broken":\n'; } > mixed_verify.jsonl
           if "$BIN" audit verify --store mixed_verify.jsonl --policy evidence/kernel_policy.json --mode hash_only > mixed_out.jsonl; then
@@ -121,11 +161,6 @@ jobs:
           fi
           grep -q '"consistent":false' swapped_out.json
           grep -q 'stream_verification_failed' swapped_out.json
-          # Full mode on unsigned fixtures must fail closed (missing_evidence)
-          if "$BIN" audit verify --store evidence/kernel_stream_v2.jsonl --policy evidence/kernel_policy.json >/dev/null; then
-            echo "expected missing_evidence in full mode without signatures" >&2
-            exit 1
-          fi
           # Missing policy must fail closed even in explicit legacy mode
           if "$BIN" audit verify --store evidence/kernel_stream_v2.jsonl --mode hash_only >/dev/null; then
             echo "expected missing_evidence without policy" >&2

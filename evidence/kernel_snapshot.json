@@ -1,5 +1,10 @@
 {
   "head_hash": "9fcf4fb867fe258f5660edc8208d78707a5d550e4cf93dbfe106d4fc8198e6d3",
+  "provenance": {
+    "key_version": 1,
+    "signature_hex": "f959c16ee45b0295cfc55e65ced1e283e9d8b380cfaf845bc32036d43c986d716dc3faa2b6d91b71f25128c7ebfad71d6e2ebd0d045c3d8b1747ddc9c8fea405",
+    "signer": "did:key:runbook-snapshot"
+  },
   "stream_id": "task:runbook-v2",
   "stream_version": 5
 }

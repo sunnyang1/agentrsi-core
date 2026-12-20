@@ -222,3 +222,93 @@ value in FIDES in the same change, so a stale `.pyd` cannot be paired with a
 newer Python layer. Test:
 `test_kernel_adversarial.py::test_stale_binding_without_contract_version_is_refused`
 plus the normal import path asserting equality.
+
+## 11. P1 closure: signed evidence, snapshot provenance, fault semantics and audit coverage
+
+### 11.1 Event signing and key rotation (P1.1)
+
+- `agentrsi-crypto::EventSigner` pairs an `ActorId` signer with a
+  `key_version` and an Ed25519 signing key. `KernelSession` accepts a JSON
+  signing key file (`{"signer", "key_version", "private_key_hex"}`) via
+  `signing_key_path`; startup rejects a missing file, empty signer,
+  `key_version == 0`, a seed that is not 32-byte hex, a key not registered in
+  the supplied keyring, or a registered public key that differs from the
+  private key.
+- `EnvelopeFactory` automatically signs every committed event when a signer
+  is configured (`signatures: [EventSignature{signer, key_version,
+  signature}]`, domain-separated Ed25519 over the event hash). Every
+  `KernelSession` used by production cutover must have `signing_enabled()`.
+- Rotation is verified by `(signer, key_version)`: historical events remain
+  verifiable with the old registered key while new commits use the current
+  key version; no fallback across versions. Missing key material is
+  `missing_evidence`, invalid signatures are `fail`, and `full` mode never
+  returns `pass` unless every event signature verifies.
+- `hash_only` remains an explicit legacy opt-in and cannot be selected by the
+  production Python gate: `adl_lite/kernel_authority.py` refuses
+  `verify_jsonl(..., {"mode": "hash_only"})` when
+  `ADLRSI_KERNEL_AUTHORITATIVE=1`.
+- Production configuration now requires `ADLRSI_KERNEL_SIGNING_KEY` in
+  addition to the SQLite DB and keyring; `KernelAuthority` checks
+  `session.signing_enabled()` at startup. Binding contract version bumped to
+  `adr-011-p1-signed-evidence-v3`.
+
+### 11.2 Snapshot provenance and diff authentication
+
+- Snapshots carry provenance over `(stream_id, stream_version, head_hash)`
+  in a separate domain: `SNAPSHOT_DOMAIN_V2 || u64_be(len(stream_id)) ||
+  stream_id || u64_be(stream_version) || head_hash`. The length prefix
+  removes stream-id/version boundary ambiguity; signatures made in the
+  checkpoint or event domain do not verify as snapshot provenance.
+- `audit diff` in `full` mode requires snapshot metadata (`stream_id`,
+  `stream_version`, `head_hash`) and a provenance signature verifiable with
+  `--keyring`. Failure codes are explicit and fail closed:
+  `snapshot_metadata_missing`, `snapshot_stream_mismatch`,
+  `snapshot_version_mismatch`, `snapshot_unsigned`,
+  `snapshot_provenance_malformed`, `snapshot_key_missing`,
+  `snapshot_signature_invalid`, or `head_mismatch`. Even in `hash_only`
+  mode, present metadata must still match the replay (`snapshot_provenance`
+  reports `absent_hash_only` / `not_verified_hash_only` and never claims
+  verification).
+- `audit diff` output now includes `replay_version`, `snapshot_version`,
+  `snapshot_authentic`, `snapshot_provenance` and `verification`.
+  `consistent` is true only when stream verification, metadata checks,
+  provenance checks (in full mode) and head equality all pass.
+
+### 11.3 Store read fault semantics (P1.2)
+
+- `EventStore` read methods (`audit_records`, `outbox`, `command_record`,
+  `decision_evidence`) return `Result<_, AppendError>` in both memory and
+  SQLite stores. Poisoned locks and SQLite errors surface as
+  `StorageUnavailable` / `Other` instead of `Default::default()` or filtering
+  out failed rows; missing tables and corrupt row bytes are errors, never an
+  empty list or `None`.
+- PyO3 read helpers map these failures to `ValueError`; `KernelSession.commit`
+  surfaces an idempotency-lookup store failure as a rejected receipt with
+  code `StoreError` instead of silently skipping the lookup.
+- SQLite tests `p1_fault_semantics` corrupt row blobs and drop each evidence
+  table to prove read failures are not masked.
+
+### 11.4 Resource lifecycle audit coverage and unknown schema
+
+- Shared-resource claims now emit `resource.claimed` before `task.claimed`,
+  and validation failure or task close emits `resource.released` before
+  `task.validated` / `task.closed`; resource state version and `head_hash`
+  advance with the stream, and the independent semantic fold verifies them.
+- Any event whose `schema_version` is not `V2` is reported as
+  `Unsupported` with `first_divergence.error_code =
+  unsupported_schema_version` and `evidence_gap = unsupported_schema_version:{v}`
+  in both `full` and `hash_only` modes; it never falls through to a generic
+  hash mismatch or pass.
+- Python mapping `_RUST_TO_PYTHON` maps `resource.claimed` /
+  `resource.released` to `EventType.MESSAGE` for projection compatibility.
+
+### 11.5 Acceptance tests and remaining R5 work
+
+- Rust: `p1_signed_evidence` (4), `p1_audit_coverage` (2),
+  `p1_fault_semantics` (SQLite, 2), `p1_cli_signed_evidence` (2).
+- Python: `test_p1_signed_commits_full_verify_and_keyring_binding`,
+  `test_p1_production_gate_requires_signing_and_refuses_hash_only`,
+  `test_p1_sqlite_read_faults_raise_in_python`.
+- Still open (blueprint P1.3 / R5 ongoing): PostgreSQL multi-instance
+  deployment, external witness archive service, and supply-chain
+  signing/SBOM.

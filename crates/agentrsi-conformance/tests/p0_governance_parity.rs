@@ -454,13 +454,14 @@ fn ar_gov_07_fold_failure_aborts_commit_before_store_transaction() {
         store.stream_len(&TenantId::from_verified("research"), &stream),
         0
     );
-    assert!(store.audit_records().is_empty());
-    assert!(store.outbox().is_empty());
+    assert!(store.audit_records().unwrap().is_empty());
+    assert!(store.outbox().unwrap().is_empty());
     assert!(store
         .command_record(
             &TenantId::from_verified("research"),
             &CommandId::from_verified("cmd-parity")
         )
+        .unwrap()
         .is_none());
 }
 

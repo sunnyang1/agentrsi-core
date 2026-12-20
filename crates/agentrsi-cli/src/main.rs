@@ -10,7 +10,9 @@ use std::io::{self, Read};
 use agentrsi_audit::{
     verify_jsonl, verify_stream, AuditMode, AuditReport, AuditStatus, Keyring, VerifyOptions,
 };
-use agentrsi_evolution::{checkpoint_digest, verify_checkpoint_signature, EvolutionError};
+use agentrsi_evolution::{
+    checkpoint_digest, verify_checkpoint_signature, verify_snapshot_signature, EvolutionError,
+};
 use agentrsi_types::{
     EventEnvelope, EventSignature, Hash256, PolicySnapshot, StreamId, StreamVersion, TenantId,
 };
@@ -26,6 +28,8 @@ fn usage() {
            audit explain --event <id>                              explain one event from JSONL\n\
            audit export-proof --stream <id>                        export Merkle proof inputs from JSONL\n\
            audit diff --stream <id> --snapshot <file> [--policy <file>] [--keyring <file>] [--mode full|hash_only] [--tenant <id>]\n\
+           (full mode requires snapshot stream_id/stream_version/head_hash and a\n\
+            provenance signature verifiable with --keyring)\n\
            audit verify-checkpoint --checkpoint <file> [--keyring <file>]\n\
          "
     );
@@ -245,9 +249,18 @@ fn run(args: &[String]) -> CliResult<()> {
                 .filter(|s| !s.trim().is_empty())
                 .ok_or_else(|| format!("snapshot {snapshot_path} missing head_hash"))?
                 .to_string();
+            let snapshot_head_hash = Hash256::from_hex(&snapshot_head).map_err(|e| {
+                format!("snapshot {snapshot_path} head_hash must be 32-byte hex: {e}")
+            })?;
+            let snapshot_stream = snapshot
+                .get("stream_id")
+                .and_then(|v| v.as_str())
+                .map(str::to_owned);
+            let snapshot_version = snapshot.get("stream_version").and_then(|v| v.as_u64());
+
             // Real replay verification (L1 order/chain, L2 hashes, L5 policy,
             // L3 signatures, L4 stream versions + independent semantic fold)
-            // must pass before the snapshot head is compared.
+            // must pass before the snapshot is compared.
             let keyring = load_keyring(args)?;
             let mode = load_mode(args)?;
             let policy = load_policy(args)?;
@@ -265,13 +278,137 @@ fn run(args: &[String]) -> CliResult<()> {
             };
             let report = verify_stream(&stream_id, &envelopes, &options)
                 .map_err(|e| format!("diff verify error: {e}"))?;
-            let replay_head = report.head_hash.to_hex();
+            let replay_head = envelopes.last().map(|e| e.hash).unwrap_or(Hash256::ZERO);
+            let replay_version = envelopes
+                .last()
+                .map(|e| e.stream_version())
+                .unwrap_or(StreamVersion::ZERO);
+            let replay_head_hex = replay_head.to_hex();
             let verified = report.status == AuditStatus::Pass;
-            let consistent = verified && snapshot_head == replay_head;
+
+            // Snapshot metadata is part of the trust boundary: a snapshot
+            // saying it belongs to another stream/version is not evidence for
+            // this replay even if its head hash happens to match.
+            let mut metadata_error: Option<serde_json::Value> = None;
+            match (&snapshot_stream, snapshot_version) {
+                (Some(sid), Some(version)) => {
+                    if sid != &stream {
+                        metadata_error = Some(serde_json::json!({
+                            "stream": stream,
+                            "error_code": "snapshot_stream_mismatch",
+                            "expected_stream": stream,
+                            "snapshot_stream": sid,
+                        }));
+                    } else if version != replay_version.0 {
+                        metadata_error = Some(serde_json::json!({
+                            "stream": stream,
+                            "error_code": "snapshot_version_mismatch",
+                            "expected_version": replay_version.0,
+                            "snapshot_version": version,
+                        }));
+                    }
+                }
+                _ => {
+                    if mode == AuditMode::Full {
+                        metadata_error = Some(serde_json::json!({
+                            "stream": stream,
+                            "error_code": "snapshot_metadata_missing",
+                            "detail": "full mode requires snapshot stream_id and stream_version",
+                        }));
+                    }
+                }
+            }
+
+            // Snapshot provenance: full mode requires a signature over
+            // (stream_id, stream_version, head_hash) by a keyring-registered
+            // signer. hash_only is an explicit legacy path that reports that
+            // provenance was not verified.
+            let provenance_value = snapshot.get("provenance").cloned();
+            let mut provenance_error: Option<serde_json::Value> = None;
+            let mut provenance_status = "verified";
+            let mut snapshot_authentic = false;
+            match &provenance_value {
+                Some(serde_json::Value::Null) | None => match mode {
+                    AuditMode::Full => {
+                        provenance_status = "missing";
+                        provenance_error = Some(serde_json::json!({
+                            "stream": stream,
+                            "error_code": "snapshot_unsigned",
+                            "evidence_gap": "missing_snapshot_provenance",
+                        }));
+                    }
+                    AuditMode::HashOnly => {
+                        provenance_status = "absent_hash_only";
+                    }
+                },
+                Some(value) => {
+                    if mode == AuditMode::HashOnly {
+                        provenance_status = "not_verified_hash_only";
+                    } else {
+                        match serde_json::from_value::<EventSignature>(value.clone()) {
+                            Err(e) => {
+                                provenance_status = "invalid";
+                                provenance_error = Some(serde_json::json!({
+                                    "stream": stream,
+                                    "error_code": "snapshot_provenance_malformed",
+                                    "detail": e.to_string(),
+                                }));
+                            }
+                            Ok(signature) => {
+                                let signer = signature.signer.as_str().to_string();
+                                let key_version = signature.key_version;
+                                let expected_stream = snapshot_stream.clone().unwrap_or_default();
+                                let expected_version = snapshot_version.unwrap_or(0);
+                                match keyring.lookup(&signer, key_version) {
+                                    None => {
+                                        provenance_status = "missing_key";
+                                        provenance_error = Some(serde_json::json!({
+                                            "stream": stream,
+                                            "error_code": "snapshot_key_missing",
+                                            "signer": signer,
+                                            "key_version": key_version,
+                                        }));
+                                    }
+                                    Some(key) => {
+                                        match verify_snapshot_signature(
+                                            key,
+                                            &expected_stream,
+                                            expected_version,
+                                            snapshot_head_hash,
+                                            &signature,
+                                        ) {
+                                            Ok(()) => {
+                                                snapshot_authentic = metadata_error.is_none();
+                                            }
+                                            Err(_) => {
+                                                provenance_status = "invalid";
+                                                provenance_error = Some(serde_json::json!({
+                                                    "stream": stream,
+                                                    "error_code": "snapshot_signature_invalid",
+                                                    "signer": signer,
+                                                    "key_version": key_version,
+                                                }));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            let head_matches = verified && snapshot_head_hash == replay_head;
+            let consistent =
+                verified && metadata_error.is_none() && provenance_error.is_none() && head_matches;
             let mut output = serde_json::json!({
                 "stream": stream,
-                "replay_head": replay_head,
+                "replay_head": replay_head_hex,
                 "snapshot_head": snapshot_head,
+                "replay_version": replay_version.0,
+                "snapshot_version": snapshot_version,
+                "snapshot_authentic": snapshot_authentic,
+                "snapshot_provenance": provenance_status,
                 "consistent": consistent,
                 "verification": {
                     "audit_status": report.status,
@@ -303,12 +440,16 @@ fn run(args: &[String]) -> CliResult<()> {
                         }),
                     };
                     output["first_divergence"] = divergence;
+                } else if let Some(error) = metadata_error {
+                    output["first_divergence"] = error;
+                } else if let Some(error) = provenance_error {
+                    output["first_divergence"] = error;
                 } else {
                     output["first_divergence"] = serde_json::json!({
                         "stream": stream,
                         "error_code": "head_mismatch",
                         "expected_head_hash": snapshot_head,
-                        "actual_head_hash": replay_head,
+                        "actual_head_hash": replay_head_hex,
                     });
                 }
             }
@@ -320,9 +461,13 @@ fn run(args: &[String]) -> CliResult<()> {
                         report.status
                     ));
                 }
-                return Err(format!(
-                    "snapshot head mismatch for stream {stream}: snapshot {snapshot_head} != replay {replay_head}"
-                ));
+                let reason = output
+                    .get("first_divergence")
+                    .and_then(|d| d.get("error_code"))
+                    .and_then(|c| c.as_str())
+                    .unwrap_or("snapshot_mismatch")
+                    .to_string();
+                return Err(format!("snapshot rejected for stream {stream}: {reason}"));
             }
             Ok(())
         }

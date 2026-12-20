@@ -410,6 +410,7 @@ fn ar_st_02_invalid_requests_are_rejected_without_partial_state() {
             assert!(
                 store
                     .command_record(&request.tenant, &request.command_id)
+                    .unwrap()
                     .is_none(),
                 "{label}: {name} recorded a command"
             );
@@ -458,8 +459,8 @@ fn ar_st_03_record_id_collisions_are_idempotent_or_explicit_conflict() {
         req1.audit_records = vec![audit.clone()];
         req1.outbox = vec![msg.clone()];
         store.append(req1).unwrap();
-        assert_eq!(store.audit_records().len(), 1);
-        assert_eq!(store.outbox().len(), 1);
+        assert_eq!(store.audit_records().unwrap().len(), 1);
+        assert_eq!(store.outbox().unwrap().len(), 1);
 
         // Identical record ids in a new command are idempotent, not duplicated.
         let e2 = event(
@@ -474,8 +475,8 @@ fn ar_st_03_record_id_collisions_are_idempotent_or_explicit_conflict() {
         req2.audit_records = vec![audit.clone()];
         req2.outbox = vec![msg.clone()];
         store.append(req2).unwrap();
-        assert_eq!(store.audit_records().len(), 1);
-        assert_eq!(store.outbox().len(), 1);
+        assert_eq!(store.audit_records().unwrap().len(), 1);
+        assert_eq!(store.outbox().unwrap().len(), 1);
         assert_eq!(
             store
                 .read_stream(
@@ -521,6 +522,7 @@ fn ar_st_03_record_id_collisions_are_idempotent_or_explicit_conflict() {
                 &TenantId::from_verified("research"),
                 &CommandId::from_verified("cmd-c")
             )
+            .unwrap()
             .is_none());
 
         // Same outbox id with different payload conflicts.
@@ -615,16 +617,18 @@ fn ar_st_04_command_record_evidence_and_audit_chain_are_complete() {
 
         let stored = store
             .command_record(&req.tenant, &req.command_id)
+            .unwrap()
             .expect("record persisted");
         assert_eq!(stored, receipt);
         let evidence: serde_json::Value = serde_json::from_slice(
             &store
                 .decision_evidence(&req.tenant, &req.command_id)
+                .unwrap()
                 .unwrap(),
         )
         .unwrap();
         assert_eq!(evidence, req.decision_evidence.clone().unwrap());
-        let audits = store.audit_records();
+        let audits = store.audit_records().unwrap();
         assert_eq!(audits.len(), 1);
         assert_eq!(audits[0].recorded_at, "2031-02-03T04:05:06Z");
         assert_eq!(audits[0].decision_hash, req.decision_hash);
@@ -633,7 +637,7 @@ fn ar_st_04_command_record_evidence_and_audit_chain_are_complete() {
         let replay = store.append(req.clone()).unwrap();
         assert!(replay.replay_from_cache);
         assert_eq!(replay.decision_hash, receipt.decision_hash);
-        assert_eq!(store.audit_records().len(), 1);
+        assert_eq!(store.audit_records().unwrap().len(), 1);
         assert!(store
             .head(&TenantId::from_verified("research"), &stream)
             .unwrap()
@@ -697,6 +701,7 @@ fn ar_st_04_command_record_evidence_and_audit_chain_are_complete() {
             &TenantId::from_verified("research"),
             &CommandId::from_verified("cmd-f1"),
         )
+        .unwrap()
         .unwrap();
     assert_eq!(
         receipt1.event_range,

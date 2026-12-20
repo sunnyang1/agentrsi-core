@@ -399,3 +399,79 @@ PYTHONPATH=<binding> FIDES/.venv/Scripts/python.exe -m pytest -q \
 - 区分记录：**原有测试通过** = §4（92 / 14 / 93）；**独立边界验收通过** = 本节（97 / 17 / 95）。两者不可互相替代。
 - 云端 CI：push `0e63c33` 触发 run `50605651779`，`test (ubuntu-latest)`、`test (windows-latest)`、`corpus-reproducibility` 三个任务最终状态均为 `success`（查询 GitHub Actions API 实得）；FIDES 侧 push `f537767` 的 `Compliance Ready Check` 为 success。
 - 仍未进入 P1：可信快照来源与生产签名闭环（当前新提交 V2 事件仍 `signatures: []`，full 模式只能 `missing_evidence`）、审计覆盖与故障读取语义、PostgreSQL 多实例/外部见证/供应链签名。
+
+---
+
+## 6. P1 闭环：签名证据 / 快照 provenance / 读取故障语义 / 审计覆盖（2026-12-20）
+
+本轮针对 §5.4 列出的 P1 前两项实施（P1.1 签名闭环与独立快照 provenance、P1.2 读取故障语义与审计覆盖）；先写失败回归测试再修实现，最后全量复跑。PostgreSQL 多实例、外部见证存档、供应链签名仍属未实施项。
+
+### 6.1 门禁实跑（Windows 本地，2026-12-20）
+
+| 门禁 | 实际输出 |
+|---|---|
+| `cargo test --workspace --all-targets` | **105 passed, 0 failed**（新增 P1 8：`p1_signed_evidence` 4 + `p1_audit_coverage` 2 + `p1_cli_signed_evidence` 2；P0 31 与原有 66 不退） |
+| `cargo test --manifest-path crates/agentrsi-store-sqlite/Cargo.toml --all-targets` | **19 passed, 0 failed**（新增 `p1_fault_semantics` 2：损坏行字节 / 缺表读取必须报错） |
+| FIDES pytest（8 文件，新构建 binding） | **98 passed, 7 skipped in 2.04s**（新增 3 个 P1 用例；原有 95 不退） |
+| `cargo fmt --all -- --check` + SQLite `fmt --check` | clean |
+| `cargo clippy --workspace --all-targets -- -D warnings` + SQLite 同参数 | clean（修复 `p1_audit_coverage` 一处 `cloned_ref_to_slice_refs`） |
+| `golden/shadow_report.py` | `{"decision_divergences": 0, "decisions": 5, "events": 116, "hash_divergences": 0, "lifecycle_divergences": 0, "lifecycle_scenarios": 7, "lifecycle_steps": 37, "zero_divergence": true}` |
+| `golden/canonical_digest.py` | `9608943e7eddb252928af123bdaf6cc8b2102ca7c78e42fb96e22e2838b6c2`（与 `golden/cross_platform_digest.txt` 一致） |
+
+P1 新测试覆盖：
+- `p1_signed_evidence`：AR-SIG-01 运行时提交自动签名且 full 审计 5 verified / 错 key 注册 `signature_invalid` / 无 signer 提交 `missing_evidence`；AR-SIG-02 key 轮换按 `(signer, key_version)` 验历史（v1→key1、v2→key2，缺任一旧/新 key 时 `missing_evidence` 且计数准确）；AR-SIG-03 签名密钥输入校验；AR-SIG-04 快照 provenance 绑定 stream/version/head、域分离（checkpoint 域签名不能验快照）、长度前缀消歧、篡改签名字节失败；
+- `p1_audit_coverage`：AR-RES-01 共享资源占用/释放事件顺序（`resource.claimed` 先于 `task.claimed`、`resource.released` 先于 `task.closed`）、资源状态 version/head 推进与 full 审计 5 verified；AR-RES-02 未知 schema 版本（`SchemaVersion(3)`）在 full/hash_only 均为 `unsupported` / `unsupported_schema_version`；
+- `p1_fault_semantics`（SQLite）：损坏 `audit_records.record_bytes` / `outbox.payload_bytes` 为 `Err` 而非空；DROP `commands` / `decision_evidence` / `audit_records` / `outbox` 表后读方法均为 `Err`，不返回 `Ok(None)` 或空集合；
+- `p1_cli_signed_evidence`：full 模式带 keyring 的 verify/replay/diff 正例；无 keyring 反例；9 种快照/模式反例（无 provenance、错 stream、错 version、篡改签名、未注册 key_version、错 head、缺元数据、hash_only 元数据不匹配、hash_only 旧式仅 head_hash 正例）；
+- FIDES：`test_p1_signed_commits_full_verify_and_keyring_binding`、`test_p1_production_gate_requires_signing_and_refuses_hash_only`、`test_p1_sqlite_read_faults_raise_in_python`。
+
+### 6.2 CLI 正反例（实际输出）
+
+```
+$BIN audit verify --store evidence/kernel_stream_v2.jsonl --policy evidence/kernel_policy.json --keyring evidence/kernel_keyring.json
+# 退出 0；"status":"pass","mode":"full","verified_range":[1,5],
+# signature_summary":{"checked":5,"verified":5,"missing_key":0,"failed":0,"unsigned":0},
+# projection_summary.consistent=true
+
+$BIN audit diff --stream task:runbook-v2 --snapshot evidence/kernel_snapshot.json \
+  --policy evidence/kernel_policy.json --keyring evidence/kernel_keyring.json < evidence/kernel_stream_v2.jsonl
+# 退出 0；{"consistent":true,"replay_version":5,"snapshot_authentic":true,
+# "snapshot_provenance":"verified","snapshot_version":5,"verification":{"audit_status":"pass",...}}
+
+$BIN audit diff --stream task:runbook-v2 --snapshot evidence/kernel_snapshot.json \
+  --policy evidence/kernel_policy.json --mode hash_only < evidence/kernel_stream_v2.jsonl
+# 退出 0；"consistent":true,"snapshot_authentic":false,"snapshot_provenance":"not_verified_hash_only"
+
+$BIN audit verify --store evidence/kernel_stream_v2.jsonl --policy evidence/kernel_policy.json   # 无 keyring
+# 退出 1；"status":"missing_evidence","evidence_gap":"missing_public_key:did:key:runbook-writer@v1"
+
+$BIN audit diff --stream task:runbook-v2 --snapshot evidence/kernel_snapshot.json \
+  --policy evidence/kernel_policy.json < evidence/kernel_stream_v2.jsonl               # 无 keyring
+# 退出 1；"consistent":false,"snapshot_authentic":false,"snapshot_provenance":"missing_key",
+# first_divergence.error_code="stream_verification_failed", evidence_gap="missing_public_key:did:key:runbook-writer@v1"
+```
+
+### 6.3 证据重生成（统一 LF，逐字节可复现）
+
+```
+PYTHONPATH="$BP" FIDES/.venv/Scripts/python.exe golden/generate_kernel_evidence.py
+# {"events": 5, "head_hash": "9fcf4fb867fe258f5660edc8208d78707a5d550e4cf93dbfe106d4fc8198e6d3",
+#  "policy_content_hash": "706598635b13021529a93f4aa8515fa32c49ebdb5666e5f276141d15bdd7c07d", "stream": "task:runbook-v2"}
+
+cargo run -q -p agentrsi-evolution --example sign_runbook_snapshot
+# {"head_hash":"9fcf4fb8…e6d3","snapshot_key_version":1,"snapshot_signer":"did:key:runbook-snapshot",
+#  "stream_id":"task:runbook-v2","stream_version":5,"writer_key_version":1,"writer_signer":"did:key:runbook-writer"}
+
+cargo run -q -p agentrsi-evolution --example sign_runbook_checkpoint
+# {"checkpoint_id":"runbook-drill-checkpoint","digest":"1d2f9e67…a951","key_version":1,"witness":"did:key:runbook-witness"}
+```
+
+产物：`kernel_stream_v2.jsonl` 5 条事件均含 `signatures`（`did:key:runbook-writer@1`）；`kernel_snapshot.json` 含 `provenance`（`did:key:runbook-snapshot@1` 对 `(task:runbook-v2, 5, head_hash)` 的签名）；`kernel_keyring.json` 注册两把测试公钥。`kernel_stream_v2.jsonl` / `kernel_snapshot.json` / `kernel_keyring.json` / `kernel_policy.json` 统一 LF；生成脚本显式 `newline="\n"`，Rust 写入使用 `\n`，重生成后与提交内容一致（CI 以 `git diff --exit-code` 断言）。`kernel_policy.json` 本轮仅换行由 CRLF 统一为 LF，内容未变（`policy_content_hash` 相同）。
+
+### 6.4 结论与未完成项
+
+- P1.1 签名闭环：事件签名、key 轮换、快照 provenance 与 `audit diff` 强制校验、生产签名门禁全部完成并有正反例；契约版本 `adr-011-p1-signed-evidence-v3`。
+- P1.2 审计覆盖与故障读取语义：资源事件写入审计链、未知 schema 显式 `unsupported`、存储读故障不再被吞。
+- 本轮本地全量：**105 Rust / 19 SQLite / 98 Python（7 skipped）**，shadow 零分歧，digest 不变；与此前 P0 记录（97 / 17 / 95）保持区分。
+- 仍未实施（不在本轮声明已关闭）：PostgreSQL 多实例与行级权限、外部见证/透明度存档服务、供应链签名与 SBOM。
+- 云端 CI：push 后待观察（结果将另行记录，不伪造）。
