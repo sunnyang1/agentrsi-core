@@ -1,6 +1,6 @@
 # 故障恢复演练记录
 
-初版：2026-12-19；对抗性审查更新：2026-12-20
+初版：2026-12-19；对抗性审查更新：2026-12-20；P0 契约/原子性/快照收尾：2026-12-20（§4）
 环境：Windows / Rust `stable-x86_64-pc-windows-gnu` / `CARGO_TARGET_DIR=/c/ars`
 判定原则：只记录实际执行的命令与实际输出；未执行的检查不写「通过」。
 
@@ -93,14 +93,18 @@ no_policy    [('task:runbook-v2', 'missing_evidence')]
 
 ### 1.5 检查点验证
 
+P0 轮已由示例重签检查点（见 §4.6），当前实际输出：
+
 ```
-$BIN audit verify-checkpoint --checkpoint evidence/checkpoint.json
-{"computed_digest":"6c26440c78986c690129afe37d0cd6d387d08e37f204be2c038e749a59568f68",
- "declared_digest":"6c26440c78986c690129afe37d0cd6d387d08e37f204be2c038e749a59568f68",
- "status":"pass","witness_count":1}
+$BIN audit verify-checkpoint --checkpoint evidence/checkpoint.json \
+  --keyring evidence/checkpoint_keyring.json
+{"checkpoint_id":"runbook-drill-checkpoint",
+ "computed_digest":"1d2f9e67c9943a0417f28db0fa5608d6c7fbcbb2dd6c540727da726d08a3a951",
+ "declared_digest":"1d2f9e67c9943a0417f28db0fa5608d6c7fbcbb2dd6c540727da726d08a3a951",
+ "missing_key":0,"status":"pass","verified":1,"witness_count":1}
 ```
 
-退出码 0。
+退出码 0；省略 `--keyring` 时退出码 1 且 status=`missing_evidence`（`missing_public_key`），不会被当成通过。初版记录的无签名检查点输出（digest `6c26440c…8f68`）已被本轮真实签名版本取代。
 
 ### 1.6 权威写入拒绝与 journal 恢复演练
 
@@ -188,7 +192,7 @@ golden/shadow_report.py   # 需可用 agentrsi_py
 ## 2. 演练结论
 
 - 并发、重复投递、OCC、失败追加不留半链、重放确定性、快照恢复：**通过**。
-- 崩溃恢复（进程在追加中途终止后重启）：内存 store 的 `failed_append_leaves_no_partial_chain` 与 SQLite 持久化（幂等/原子追加、版本冲突、快照往返）覆盖等价路径；`KernelSession` 的 JSONL journal 提供尾部撕裂容忍与空 store 重放（cutover 测试 2）。
+- 崩溃恢复（进程在追加中途终止后重启）：内存 store 的 `failed_append_leaves_no_partial_chain` 与 SQLite 持久化（幂等/原子追加、版本冲突、快照往返）覆盖等价路径；P0 轮进一步用 SQLite 触发器注入失败证明 events/commands/streams/audit/outbox/evidence/resource 全或无（§4.3），并验证重开数据库后收据/证据/事件可重放、journal-only 配置在启动时被拒绝（JSONL 现为导出/离线审计格式）。
 - 回滚演练：按 `docs/RUNBOOKS.md` 的单写者约束执行影子/切换/回滚三阶段；当前未在生产环境执行真实切流，故不声称生产演练完成。
 
 ## 3. 待补证据（不伪造）
@@ -196,7 +200,121 @@ golden/shadow_report.py   # 需可用 agentrsi_py
 | 项目 | 状态 | 获取方式 |
 |---|---|---|
 | ~~SQLite crate 本地编译与恢复测试~~ | ✅ 已完成 | 见 1.7，3/3 通过 |
-| ~~PyO3 wheel 构建与导入~~ | ✅ 已完成 | `maturin build` 产出 `agentrsi_py-0.1.0-cp38-abi3-win_amd64.whl`，FIDES venv 离线安装后导入成功；81 passed / 7 skipped |
+| ~~PyO3 wheel 构建与导入~~ | ✅ 已完成 | `maturin build` 产出 `agentrsi_py-0.1.0-cp38-abi3-win_amd64.whl`，FIDES venv 离线安装后导入成功；原 81 passed / 7 skipped，P0 轮加入 12 个对抗测试后 93 passed / 7 skipped（见 §4.2） |
 | ~~多事件流审计与策略证据校验~~ | ✅ 已完成 | 见 1.3 / 1.4，`--policy` pass、缺 policy `missing_evidence`、篡改 policy `policy_ref_mismatch` |
 | GitHub Actions 实跑 | 未执行（本机无远端 CI 运行证据） | 配置见 `.github/workflows/ci.yml`，命令与本文件一致 |
 | 外部见证存档 / PostgreSQL 多实例故障切换 | 未实施（蓝图 R5 持续阶段） | 需独立部署演练 |
+
+---
+
+## 4. P0 契约 / 原子性 / 快照收尾演练（2026-12-20）
+
+按 `docs/ADR-011-COMMAND-EVIDENCE-SEMANTICS.md` 执行 P0-00～P0-08：先冻结契约、先写对抗测试、再修实现，最后全量回归。以下均为本轮实际执行的命令与输出。
+
+### 4.1 Rust 工作区全量（含 P0 套件）
+
+```
+cargo +stable-x86_64-pc-windows-gnu test --workspace --all-targets
+```
+
+实际输出汇总：**92 passed, 0 failed**。其中新增 P0 套件 26 个：
+
+```
+tests\p0_cli_fail_closed.rs        test result: ok. 5 passed; 0 failed
+tests\p0_audit_fail_closed.rs      test result: ok. 9 passed; 0 failed
+tests\p0_command_receipt.rs        test result: ok. 7 passed; 0 failed
+tests\p0_governance_parity.rs      test result: ok. 5 passed; 0 failed
+```
+
+其余 66 个为原有 crate 单元/契约测试（attestation 4、audit 6、codec 5、conformance 15、crypto 4、engine 1、evolution 4、governance 10、projections 1、runtime 8、store 5、types 3）。`cargo fmt --all -- --check`、SQLite crate 的 `fmt --check` 与两边 `clippy --all-targets -- -D warnings` 均干净。
+
+### 4.2 Python 套件（新构建 binding）
+
+```
+BP=C:/Users/allen/AppData/Local/Temp/agentrsi-binding-path   # golden/binding_path.py
+PYTHONPATH="$BP" FIDES/.venv/Scripts/python.exe -m pytest \
+  tests/test_rust_kernel_binding.py tests/test_kernel_authority_cutover.py \
+  tests/test_kernel_adversarial.py \
+  tests/test_maat_governance.py tests/test_agents_task.py \
+  tests/test_canonicalization.py tests/test_merkle.py tests/test_crdt_proofs.py \
+  -q --basetemp=.../agentrsi-core/evidence/_ptmp_final
+```
+
+实际输出：`93 passed, 7 skipped in 2.27s`（原 81 passed 不退，新增 `test_kernel_adversarial.py` 12 个）：
+
+1. `test_snapshot_schema_and_policy_revision_are_enforced`：错误 schema_version / policy_revision → `InvalidContext`；缺 schema_version 字段被绑定拒绝；
+2. `test_missing_snapshot_fails_closed_for_each_requirement`：DID actor 无快照 → `IdentityNotActive`，能力/父任务需求无快照分别拒绝；无需求系统角色仍 accepted；
+3. `test_boolean_allowed_field_cannot_replace_snapshot_evidence`：伪造 `allowed:true` / decision / gate_env 不生效；
+4. `test_snapshot_evidence_accepts_registered_actor_capability_and_parent`：负例全部按类型拒绝，接受路径回执带真实 `decision_hash` / `recorded_at`；
+5. `test_shared_resource_claims_bind_to_store_version_and_head`：共享资源绑定 store 版本与 head，旧快照 `StaleDecisionContext`、旧引用/他人持有 `ResourceConflict`，取消后释放；
+6. `test_sqlite_session_persists_receipt_events_evidence_and_replays`：SQLite 文件重开后收据/事件/决策证据可重放；重复命令返回原 `decision_hash` 与事件；不同 payload → `DuplicateCommandDifferentPayload`；拒绝命令持久化且 `head_json` 为 null；
+7. `test_rejected_retry_stays_rejected_after_state_advances`：状态推进后重试被拒命令仍返回原拒绝与 decision hash；
+8. `test_governed_registry_and_bare_session_agree_with_same_snapshot`：governed 预检 `GateViolationError` 与裸 session 同快照的 `UnknownCapability` 一致；接受路径两侧一致；
+9. `test_governed_registry_snapshot_tracks_identity_parents_and_capabilities`：registry 自动快照跟踪 ACTIVE 身份、父任务、能力列表；
+10. `test_production_configuration_requires_db_keyring_and_binding`：`ADLRSI_KERNEL_AUTHORITATIVE=1` 缺 DB / keyring / binding 启动即报错，齐全时 `keyring_len()==0`，journal 配置被拒；
+11. `test_production_closes_plain_python_registries`：生产开关下普通 Python registry 拒绝写；
+12. `test_session_keyring_file_must_load_and_journal_is_rejected`：keyring 文件必须可加载，`journal_path` 被拒。
+
+### 4.3 SQLite 契约与原子性
+
+```
+cargo +stable-x86_64-pc-windows-gnu test --manifest-path crates/agentrsi-store-sqlite/Cargo.toml
+```
+
+实际输出：**14 passed, 0 failed**（`src/lib.rs` 3 + `tests/p0_atomicity.rs` 7 + `tests/p0_store_contract.rs` 4）：
+
+- `p0_store_contract`（AR-ST-01…04）：命令收据列完整、幂等重放与冲突、拒绝命令零事件且不建 stream/head、Outbox message_id 租户命名空间防跨租户冲突、资源锁状态往返；
+- `p0_atomicity`（AR-TX-01…07）：对 streams / events / commands / decision_evidence / audit_records / outbox / resource_locks 逐表用 `BEFORE INSERT` 触发器注入失败，验证整事务回滚零残留；重开数据库持久化；两线程竞争 version 1 恰一胜一 `VersionConflict`；相同请求并发均成功且仅一份行；拒绝命令不创建 stream/head；Outbox 提交/发布幂等且重放不复活；审计 per-stream sequence 不回退且失败请求不消费序号；收据/证据/审计/Outbox/资源列一致。
+
+### 4.4 门禁快照与治理一致性（Rust conformance）
+
+- `p0_governance_parity`（AR-GOV-01…08）：统一 Create（仅创世 v1）、取消与关闭结果表、decide/fold/projection/独立审计四方一致、fold 失败中止提交、父任务 `task:` 前缀兼容；
+- `p0_command_receipt`（AR-ID-01…07）：完整收据与幂等重放先于版本检查、拒绝重试返回原拒绝与原 decision_hash、不重复写事件/审计/Outbox、`execute_on_stream` 与 `KernelSession.commit` 共用语义；
+- `p0_audit_fail_closed`（AR-AUD-01…09）：真实决策证据（非零哈希、真实 `recorded_at`、`record_hash` 针对实际字节、per-stream sequence 链）、版本化 keyring 按 signer+key_version、坏签名 fail、缺公钥/需签未签 missing_evidence、全通过才 pass、`hash_only` 显式 legacy。
+
+### 4.5 CLI 正反例 smoke
+
+```
+$BIN audit verify --store evidence/kernel_stream_v2.jsonl --policy evidence/kernel_policy.json --mode hash_only
+# 退出 0；status=pass, verified_range=[1,5], head_hash=9fcf4fb8…e6d3,
+# signature_summary.unsigned=5, projection_summary.consistent=true
+$BIN audit replay --stream task:runbook-v2 --policy evidence/kernel_policy.json --mode hash_only < evidence/kernel_stream_v2.jsonl
+# 退出 0；status=pass
+$BIN audit diff --stream task:runbook-v2 --snapshot evidence/kernel_snapshot.json < evidence/kernel_stream_v2.jsonl
+# 退出 0；{"consistent":true,"replay_head":"9fcf4fb8…e6d3","snapshot_head":"9fcf4fb8…e6d3","stream":"task:runbook-v2"}
+$BIN audit verify --store evidence/v2_stream.jsonl --mode hash_only
+# 退出 0；status=pass
+```
+
+反例（均非零，不输出 pass）：
+
+```
+$BIN audit verify --store evidence/kernel_stream_v2.jsonl --policy evidence/kernel_policy.json
+# 退出 1；error: audit did not pass: stream task:runbook-v2 status MissingEvidence（未签名在 full 模式 fail-closed）
+$BIN audit verify --store evidence/kernel_stream_v2.jsonl --mode hash_only
+# 退出 1（缺 policy）
+空输入 / 畸形 JSONL 行：退出 1
+```
+
+### 4.6 检查点重签与跨平台摘要
+
+```
+cargo +stable-x86_64-pc-windows-gnu run -q -p agentrsi-evolution --example sign_runbook_checkpoint
+{"checkpoint_id":"runbook-drill-checkpoint","digest":"1d2f9e67c9943a0417f28db0fa5608d6c7fbcbb2dd6c540727da726d08a3a951",
+ "key_version":1,"witness":"did:key:runbook-witness"}
+```
+
+产物：`evidence/checkpoint.json`（含 `checkpoint_id`、`stream_heads`、`digest`、真实 Ed25519 `witness_signatures`）与 `evidence/checkpoint_keyring.json`（公开测试种子对应的公钥）。`verify-checkpoint` 带 keyring 为 `pass`/`verified:1`/退出 0；缺 keyring 为 `missing_evidence`/退出 1；错公钥、全零签名、篡改 digest 或 checkpoint_id 为 `fail`/退出 1（`p0_cli_fail_closed` 覆盖）。
+
+```
+python golden/shadow_report.py
+{"decision_divergences": 0, "decisions": 5, "events": 116, "hash_divergences": 0,
+ "lifecycle_divergences": 0, "lifecycle_scenarios": 7, "lifecycle_steps": 37, "zero_divergence": true}
+python golden/canonical_digest.py
+9608943e7eddb252928af123bdaf6cc8b2102ca7c78e42fb96e22e2838b6c2   # 与 golden/cross_platform_digest.txt 一致
+```
+
+### 4.7 结论与未完成项
+
+- 用户要求的第一阶段出口：P0 用例全部通过（Rust 26，含 CLI 5；SQLite 11；Python 12）；原有 64 Rust / 81 Python 基线不退（现为工作区 92 passed 与 Python 93 passed / 7 skipped）；影子差分 37 步零分叉；SQLite 套件纳入双平台 CI；CI 用当前 commit 新构建 binding。
+- 仍未执行：GitHub Actions 云端实跑尚未观察（本地等价命令均已通过）；外部见证存档、PostgreSQL 多实例、供应链签名仍属 R5 持续项。

@@ -24,4 +24,11 @@
 
 ## 3. 跨操作系统
 
-CI 矩阵 `ubuntu-latest` + `windows-latest` 运行同一套 `fmt`/`clippy`/workspace tests/conformance/binding pytest/规范摘要比对。摘要基线已提交，任一平台产出不一致即 CI 失败。当前会话只在 Windows 上执行，CI 结果未在本地复现，不声称已通过。
+CI 矩阵 `ubuntu-latest` + `windows-latest` 运行同一套 `fmt`/`clippy`/workspace tests（含 P0 conformance 与 CLI 套件）/SQLite crate 全量（3 baseline + 4 contract + 7 atomicity）/新构建 binding 的 8 个 Python 测试文件/规范摘要比对/证据重生成。摘要基线已提交，任一平台产出不一致即 CI 失败。当前会话只在 Windows 上执行（2026-12-20 全量复跑：Rust 92 passed、SQLite 14 passed、Python 93 passed / 7 skipped、摘要 `9608943e…b6c2` 与基线一致），CI 云端结果未在本地复现，不声称已通过。
+
+## 4. P0 轮跨平台相关证据（2026-12-20）
+
+- `golden/canonical_digest.py` 复跑输出 `9608943e7eddb252928af123bdaf6cc8b2102ca7c78e42fb96e22e2838b6c2`，与 `golden/cross_platform_digest.txt` 一致；
+- `golden/shadow_report.py` 复跑：`decision_divergences: 0`, `hash_divergences: 0`, `lifecycle_divergences: 0`, `events: 116`, `decisions: 5`, `lifecycle_steps: 37`；
+- 新增 P0 测试全部是确定性输入（固定种子 Ed25519、固定时间戳参数、触发器注入、线程竞争），不依赖宿主时区/locale；线程竞争用例只断言「恰一胜一 `VersionConflict`」/「仅一份行」，不依赖调度顺序；
+- CI 中 SQLite 套件与工作区套件分别在 ubuntu 与 windows 上以独立 target 目录执行，binding 每次由当前 commit 的 `agentrsi-py` 重新构建，不复用缓存产物。

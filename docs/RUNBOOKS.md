@@ -10,69 +10,77 @@ BIN=/c/ars/debug/agentrsi.exe
 
 ## 1. 审计手册（可执行）
 
-```bash
-# 1.1 验证旧格式单事件导出（无 policy_ref，无需策略）
-$BIN audit verify --store evidence/v2_stream.jsonl
-$BIN audit replay --stream task:t1 < evidence/v2_stream.jsonl
+> ADR-011 契约：默认 `--mode full` 要求每个事件都有可验证签名；历史无签名夹具必须显式传 `--mode hash_only`（输出 `mode: hash_only`，不冒充完整签名验证）。空输入、畸形 JSONL、缺失流/快照/head、无策略证据均非零退出。
 
-# 1.2 验证 Rust 内核提交的完整多事件流（必须提供匹配的 PolicySnapshot）
-$BIN audit verify --store evidence/kernel_stream_v2.jsonl --policy evidence/kernel_policy.json
-$BIN audit replay --stream task:runbook-v2 --policy evidence/kernel_policy.json \
+```bash
+# 1.1 验证旧格式单事件导出（无 policy_ref、无签名 -> 显式 legacy 模式）
+$BIN audit verify --store evidence/v2_stream.jsonl --mode hash_only
+$BIN audit replay --stream task:t1 --mode hash_only < evidence/v2_stream.jsonl
+
+# 1.2 验证 Rust 内核提交的完整多事件流（必须提供匹配的 PolicySnapshot；
+#     该演示流未签名，因此显式 hash_only；默认 full 会返回 missing_evidence 并退出 1）
+$BIN audit verify --store evidence/kernel_stream_v2.jsonl --policy evidence/kernel_policy.json --mode hash_only
+$BIN audit replay --stream task:runbook-v2 --policy evidence/kernel_policy.json --mode hash_only \
   < evidence/kernel_stream_v2.jsonl
 
-# 1.3 对比快照 head 与重放 head（不一致退出码 1）
+# 1.3 对比快照 head 与重放 head（不一致退出码 1，并输出 first_divergence=head_mismatch）
 $BIN audit diff --stream task:runbook-v2 --snapshot evidence/kernel_snapshot.json \
   < evidence/kernel_stream_v2.jsonl
 
-# 1.4 验证透明检查点摘要（缺见证签名返回 missing_evidence 并退出 1）
-$BIN audit verify-checkpoint --checkpoint evidence/checkpoint.json
+# 1.4 验证透明检查点：必须提供版本化 keyring，缺公钥/无见证/伪造签名均非零退出
+$BIN audit verify-checkpoint --checkpoint evidence/checkpoint.json \
+  --keyring evidence/checkpoint_keyring.json
 
-# 1.5 Python 侧独立审计（同一份 JSONL；传入 policy 才能把 policy_ref 判为证据齐全）
+# 1.5 Python 侧独立审计（同一份 JSONL；无签名流显式 mode=hash_only）
 PYTHONPATH=/c/ars/pyimport FIDES/.venv/Scripts/python.exe -c \
   "import json, agentrsi_py as k; \
    print(k.verify_jsonl_binding('evidence/kernel_stream_v2.jsonl', \
-     json.dumps({'policy': json.load(open('evidence/kernel_policy.json'))})))"
+     json.dumps({'policy': json.load(open('evidence/kernel_policy.json')), 'mode': 'hash_only'})))"
 ```
 
 预期：
 
-- 1.1 / 1.2 返回 `"status":"pass"`、`first_divergence:null`、`projection_summary.consistent:true`；
-- 1.2 缺 `--policy` 时事件仍被结构/哈希校验，但带 `policy_ref` 的流返回 `missing_evidence` 且退出码 1（不会静默 pass）；
-- 同一流的事件在 JSONL 中按 `stream_id` 分组整体验证，多事件不会因逐行校验被误判版本缺口；
-- 若提供的策略与事件 `policy_ref` 不一致，返回 `fail` 且 `first_divergence.error_code=policy_ref_mismatch`。
+- 上述 1.1 / 1.2 / 1.3 返回 `status: pass`、`first_divergence: null`、`projection_summary.consistent: true`（显式 `mode: hash_only`）；
+- 默认 full 模式对无签名流返回 `missing_evidence` 且退出码 1；缺 `--policy` 即使 hash_only 也返回 `missing_evidence`；
+- 策略快照与事件 `policy_ref` 不一致时返回 `fail`、`first_divergence.error_code=policy_ref_mismatch`；
+- 签名按 `(signer, key_version)` 查 keyring：坏签名 `fail`、缺公钥/缺策略要求签名 `missing_evidence`；仅全部通过才 `pass`；
+- 检查点签名绑定 `CHECKPOINT_DOMAIN_V2 || checkpoint_id || 0x00 || digest`；无见证或 keyring 缺公钥 → `missing_evidence`，错签名/篡改摘要/篡改 `checkpoint_id` → `fail`。
 
 ## 2. 升级手册
 
-1. **门禁顺序不可跳过**：`fmt` → `clippy -D warnings` → `cargo test --workspace --all-targets` → 黄金语料/影子报告 → binding pytest。
+1. **门禁顺序不可跳过**：`fmt`（workspace + SQLite crate）→ `clippy -D warnings`（两边）→ `cargo test --workspace --all-targets`（含 `p0_command_receipt` / `p0_governance_parity` / `p0_audit_fail_closed` / `p0_cli_fail_closed`）→ SQLite crate 全量测试（含 `p0_store_contract` / `p0_atomicity`）→ 当前 commit 新构建 binding 下的 Python 套件（含 `test_kernel_adversarial.py`）→ shadow report → 证据与规范摘要。
 2. **Schema 变更**：新增 payload 变体必须同步 `FORMAL-MAPPING.md` 与对应测试；命令语义变更必须升 `schema_version`。
 3. **版本记录**：`decision_hash` 与 `policy_ref` 随决策落盘；`AnchorSpec.version` 递增并写入 `anchor_chain`，禁止原地修改旧锚点。
 4. **发布**：`cargo build --release --workspace`；SQLite crate 单独 workspace 需在 CI 上 `cargo test --manifest-path crates/agentrsi-store-sqlite/Cargo.toml` 通过；PyO3 wheel 需 `maturin build` 并在 FIDES venv 离线安装验证。
-5. **证据再生成**：
+5. **证据再生成**（binding 必须在当前 commit 上重新构建）：
    ```bash
-   PYTHONPATH=C:\\ars\\pyimport FIDES/.venv/Scripts/python.exe golden/generate_kernel_evidence.py
-   PYTHONPATH=C:\\ars\\pyimport FIDES/.venv/Scripts/python.exe golden/shadow_report.py
+   cargo build -p agentrsi-py
+   PYTHONPATH=$(python golden/binding_path.py) FIDES/.venv/Scripts/python.exe golden/generate_kernel_evidence.py
+   PYTHONPATH=$(python golden/binding_path.py) FIDES/.venv/Scripts/python.exe golden/shadow_report.py
+   cargo run -p agentrsi-evolution --example sign_runbook_checkpoint
    ```
-6. **切换**：影子报告 `zero_divergence:true` 后，设置 `ADLRSI_KERNEL_AUTHORITATIVE=1` 关闭 Python 权威写入；设置 `ADLRSI_KERNEL_JOURNAL=<path>` 启用 Rust 权威存储的追加日志（空存储启动时自动重放）。
+6. **切换**：影子报告 `zero_divergence:true` 后，设置 `ADLRSI_KERNEL_AUTHORITATIVE=1` 关闭 Python 权威写入；同时必须设置 `ADLRSI_KERNEL_DB=<sqlite path>` 与 `ADLRSI_KERNEL_KEYRING=<keyring json path>`（或显式传 `db_path`/`keyring_path`），缺任一文件或 binding 加载失败即启动失败。权威提交只走 SQLite 单事务（事件/head/收据/决策证据/审计/Outbox/资源）；`ADLRSI_KERNEL_JOURNAL` 仅导出/迁移/离线审计格式，不能作为写存储。
 
 ## 3. 回滚手册
 
 | 场景 | 操作 | 判定 |
 |---|---|---|
 | 影子期出现分叉 | 关闭 Rust 影子决策，保持 Python 写者；提交分叉样本 | `shadow_report.json` 中 `zero_divergence:false` |
-| 切换后决策异常 | 停止所有写入；保留 `ADLRSI_KERNEL_JOURNAL`；排查后按 runbook 1.2 重放验证；**仅在确认无未投影事件且未发生双写窗口时**才可恢复 Python 写者 | `audit replay` pass，head 与最后回执一致 |
-| 数据损坏 | 从最近快照或 journal 前缀恢复，`audit replay` 重放至 head，用 `audit diff` 比对 | `consistent:true` |
-| 需要完全回退到旧内核 | 恢复上一版本二进制 + 上一版本 `Cargo.lock`；旧事件保持 V1 只读验证，不重写 | `audit verify` 全部 pass |
+| 切换后决策异常 | 停止所有写入；保留 `ADLRSI_KERNEL_DB` SQLite 文件；排查后用 `audit replay` 对导出 JSONL 验证，并用 `audit diff` 对齐 head；**仅在确认无未投影事件且未发生双写窗口时**才可恢复 Python 写者 | `audit replay` 显式模式 pass，head 与最后回执一致 |
+| 数据损坏 | 从 SQLite 备份/最近快照恢复；导出事件后 `audit replay` 重放至 head，用 `audit diff` 比对 | `consistent:true` |
+| 需要完全回退到旧内核 | 恢复上一版本二进制 + 上一版本 `Cargo.lock`；旧事件保持 V1 只读验证，不重写 | `audit verify --mode hash_only` 全部 pass |
 
-**单写者约束**：回滚过程中禁止 Python 与 Rust 同时接受权威写入。`ADLRSI_KERNEL_AUTHORITATIVE=1` 时普通 Python registry 直接抛 `single_writer`，只有 kernel-backed registry 可以提交命令；`KernelSession.commit` 是唯一写入入口，Python 只投影 Rust 返回的已提交信封。
+**单写者约束**：回滚过程中禁止 Python 与 Rust 同时接受权威写入。`ADLRSI_KERNEL_AUTHORITATIVE=1` 时普通 Python registry 直接抛 `single_writer`，只有 kernel-backed registry 可以提交命令；`KernelSession.commit` 是唯一写入入口，Python 只投影 Rust 返回的已提交信封。JSONL journal 是导出/离线格式，不是权威写路径。
 
 ## 4. 故障恢复演练
 
-见 `evidence/FAILOVER_DRILL.md`。覆盖：并发追加、重复命令、失败追加不留半链、重放确定性、journal 空存储重建投影、快照 head 比对、决策拒绝后投影不变。
+见 `evidence/FAILOVER_DRILL.md`。覆盖：并发追加、重复命令（含拒绝收据重放）、失败追加不留半链、SQLite 单事务原子回滚、重放确定性、快照 head 比对、决策拒绝后投影不变、生产缺配置启动失败。
 
 ## 5. 证据清单
 
 - `evidence/shadow_report.json`：5 个决策向量 + 116 条旧格式事件 + 7 个完整生命周期场景（37 步）零分叉
 - `evidence/kernel_stream_v2.jsonl` / `kernel_policy.json` / `kernel_snapshot.json`：Rust `KernelSession` 提交的 5 事件流与策略/快照
-- `evidence/v2_stream.jsonl`：旧审计夹具
+- `evidence/checkpoint.json` / `checkpoint_keyring.json`：固定测试见证密钥签名的透明检查点与版本化公钥环（显式演练用，不用于生产）
+- `evidence/v2_stream.jsonl`：旧审计夹具（无签名，显式 `--mode hash_only`）
 - `evidence/FAILOVER_DRILL.md`：恢复演练记录
 - `docs/THREAT_MODEL.md`：生产威胁模型评审（含残余风险）

@@ -27,10 +27,10 @@
 | 类别 | 威胁 | 缓解（代码位置 / 证据） | 残余风险 |
 |---|---|---|---|
 | Spoofing | Python 侧伪造 actor / tenant / event_id / payload | `KernelSession.commit` 从 Rust store 折叠 `TaskState`、执行 `decide`、生成 `event_id`/规范化 V2 信封/哈希并由 store OCC 写入；Python `_project_envelope` 只接受 `previous_event_id`/`stream_id` 与投影一致的已提交信封；`enforce_authoritative_writes` 关闭普通 Python registry 写入（`crates/agentrsi-py`, `FIDES/adl_lite/kernel_authority.py`） | 直接调用 `EventChain.append` 的内部代码仍可绕过，但那条链不是权威存储；代码评审门禁 |
-| Spoofing | 绕过 governed 预检直接调用 `KernelSession` | `TaskState.decide` 现从自身状态折叠 rework 计数并校验 submit 持有人/validator 非提交人；但 vocabulary/lineage/活跃 agent/资源占用四类门禁需要外部注册表与资源流，`TaskState` 未注入时退化为 pass | **残余风险**：生产必须经 `KernelBackedGovernedTaskRegistry`（Python 预检先拒绝）或后续为 KernelSession 注入注册表/资源流；直接裸调 `KernelSession` 不视为完整治理入口 |
+| Spoofing | 绕过 governed 预检直接调用 `KernelSession` | `KernelSession.commit` / `decide_json` 接受不可变 `DecisionContextSnapshot`（schema_version、policy_revision、known_capabilities、known_parents、active_actors、resource_state）并校验版本/策略绑定；缺快照时 vocabulary/lineage/活跃 agent/资源占用四类门禁**失败关闭**（`UnknownCapability` / `ParentNotFound` / `IdentityNotActive` / `ResourceConflict`），伪造 `allowed:true` 布尔字段无效；共享资源声明绑定 store 中的版本/head，过期快照返回 `StaleDecisionContext`（`crates/agentrsi-governance`, `crates/agentrsi-py`, `FIDES/tests/test_kernel_adversarial.py`） | 生产仍需配置 `ADLRSI_KERNEL_DB` + `ADLRSI_KERNEL_KEYRING`；调用方必须提供真实注册表证据（`KernelAuthority` 自动从 attached registry 构建快照） |
 | Tampering | 修改事件 payload / hash / 前序哈希 | V1/V2 规范化哈希 + 域分离；Merkle 根；`verify_jsonl` 按流分组整体验证且 `--policy` 必须与 `policy_ref` 一致，否则 `fail`/`missing_evidence`（`crates/agentrsi-audit`, `tests/test_rust_kernel_binding.py::test_verify_jsonl_binding_detects_tampering`） | 无 |
 | Tampering | 重放旧事件到新流 | `expected_version` + OCC + `command_id` 幂等收据；重复不同 payload 冲突（`crates/agentrsi-store`） | 跨流重放需由上层 correlation 校验 |
-| Repudiation | 决策无法追溯 | 每个权威写入返回 `decision_hash`、receipt、V2 信封；Rust store 记录 audit/outbox；可选 `ADLRSI_KERNEL_JOURNAL` 追加日志可重放出同一 store 与投影（`KernelAuthority.commit/rebuild_projection`） | 需外部见证服务长期存档（RG5 持续项） |
+| Repudiation | 决策无法追溯 | 每条命令（含拒绝）持久化 `AppendReceipt`（tenant/stream/actor/请求指纹/结果/非零 `decision_hash`/拒绝码/版本范围/真实 `recorded_at`）与决策证据；相同 `(tenant, command_id)` 重试先于版本检查返回原结果/原事件，不重复写事件/审计/Outbox（ADR-011 §1-3，`p0_command_receipt`、`p0_store_contract`、`p0_atomicity`） | 需外部见证服务长期存档（RG5 持续项） |
 | Information disclosure | 跨租户读取 / 导出 | `TenantId` 进入命令上下文；`VerifyOptions.tenant` 过滤；SQLite 表按 tenant 维度存储 | PostgreSQL 行级权限尚未实现 |
 | Denial of service | 超深/超大 JSON、循环 payload | codec 输入大小、深度、字符串长度限制；未知 payload 变体返回 unsupported 而非静默通过（`crates/agentrsi-codec`, `crates/agentrsi-audit`） | 无应用层速率限制（由 runtime 配额提供） |
 | Elevation of privilege | 未知 schema 被当作通过 | `UnsupportedSchema` / `MissingEvidence` 显式拒绝；CLI 对非 pass 退出非零 | 无 |
@@ -47,5 +47,6 @@
 ## 4. 评审结论
 
 - RG5 威胁模型评审：**完成**（本文件，含 STRIDE 全类覆盖、缓解映射、残余风险清单）。
-- 阻塞生产的残余项：外部见证存档、PostgreSQL 行级权限、SBOM/签名发布（均属持续阶段）；以及「裸调 `KernelSession` 时 vocabulary/lineage/活跃 agent/资源占用四类门禁缺少注册表注入」——生产入口必须走 governed registry 预检，或补齐注册表注入后再开放裸调。上述不影响 SQLite 单写部署的当前正确性门槛，但上线前需作为变更单跟踪。
+- 生产配置门禁：`ADLRSI_KERNEL_AUTHORITATIVE=1` 时缺 SQLite db、keyring 文件或 binding 启动失败；普通 Python registry 保持关闭（`single_writer`）；快照缺失/版本或策略不匹配/过期资源快照一律失败关闭。证据：`test_kernel_adversarial.py`、`p0_governance_parity`、`p0_store_contract`。
+- 阻塞生产的残余项：外部见证存档、PostgreSQL 行级权限、SBOM/签名发布（均属持续阶段）。上述不影响 SQLite 单写部署的当前正确性门槛，但上线前需作为变更单跟踪。
 - 评审复验方式：执行 `docs/RUNBOOKS.md` 的全部命令，并运行 `cargo clippy -- -D warnings` 与全量 pytest。

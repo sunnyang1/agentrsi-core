@@ -1,16 +1,18 @@
 {
+  "checkpoint_id": "runbook-drill-checkpoint",
+  "digest": "1d2f9e67c9943a0417f28db0fa5608d6c7fbcbb2dd6c540727da726d08a3a951",
   "stream_heads": [
     [
-      "task:t1",
-      1,
-      "79f5359f1e8bafb3bfc51c0a50aa409d4bec2df3e99ab8184afe180a73aef76a"
+      "task:runbook-v2",
+      5,
+      "9fcf4fb867fe258f5660edc8208d78707a5d550e4cf93dbfe106d4fc8198e6d3"
     ]
   ],
-  "digest": "6c26440c78986c690129afe37d0cd6d387d08e37f204be2c038e749a59568f68",
   "witness_signatures": [
     {
-      "witness": "local-drill",
-      "signature": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+      "key_version": 1,
+      "signature_hex": "8f0ebb6fbcc384d87e5cf8f1b055cde96da86d00e6d44373bd5e812f5e833749524cdeed3ff7345d4572f1f3ef6c98efbfe1436f5155776946147b885ee51e09",
+      "signer": "did:key:runbook-witness"
     }
   ]
 }
