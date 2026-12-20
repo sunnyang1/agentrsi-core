@@ -474,4 +474,6 @@ cargo run -q -p agentrsi-evolution --example sign_runbook_checkpoint
 - P1.2 审计覆盖与故障读取语义：资源事件写入审计链、未知 schema 显式 `unsupported`、存储读故障不再被吞。
 - 本轮本地全量：**105 Rust / 19 SQLite / 98 Python（7 skipped）**，shadow 零分歧，digest 不变；与此前 P0 记录（97 / 17 / 95）保持区分。
 - 仍未实施（不在本轮声明已关闭）：PostgreSQL 多实例与行级权限、外部见证/透明度存档服务、供应链签名与 SBOM。
-- 云端 CI：push 后待观察（结果将另行记录，不伪造）。
+- 云端 CI（实际查询 GitHub Actions API）：
+  - core push `1e11941` → run `50609619473`。attempt 1 的 `test (ubuntu-latest)` 在 pytest 步骤失败（14 failed）：workflow 在 FIDES P1 提交推送前 checkout 了旧 FIDES（`EXPECTED_KERNEL_CONTRACT_VERSION = adr-011-tenant-scoped-v2`），而新构建 binding 为 `adr-011-p1-signed-evidence-v3`；同时旧测试对资源事件版本的期望也不同。FIDES push `d87c7fc` 后 `rerun`（attempt 2）：三个任务全部 `success` —— `corpus-reproducibility`、`test (ubuntu-latest)`、`test (windows-latest)`（双平台均跑通 P0/P1 套件、签名证据重生成 + `git diff --exit-code`、full/hash_only CLI smoke）。
+  - FIDES push `d87c7fc` + 格式化修复 `6a3ee42`：Compliance Ready Check success，test-fast（3.10/3.11/3.12/3.13）、test-slow、benchmark 均 success；本地 `ruff check` / `ruff format --check` clean。FIDES `CI` 工作流的 `lint` 任务仍失败于 15 个既有 mypy 错误（`agents/bus.py`、`agents/runtime.py`、`kernel_authority.py` 的 `no-any-return` / mixin 属性等基线类型问题，本轮未修复），不将其记为绿色。
