@@ -1,47 +1,319 @@
-# AgentRSI Authoritative Rust Kernel
+# agentrsi-core
 
-按 `AgentRSI_Rust_Kernel_Rewrite_Blueprint.md` 重建的权威内核：**Rust 决定发生了什么、是否允许、如何重放与验证**；Python 继续承担 LLM、实验与外部能力。
+**The AgentRSI Authoritative Rust Kernel** — a deterministic, event-sourced, replayable and independently auditable kernel for AgentRSI governance, evolution and execution.
 
-## 范围与状态
+- Version: `0.1.0`
+- License: MIT
+- Repository: <https://github.com/sunnyang1/agentrsi-core>
+- Language: Rust 2021 (MSRV 1.78); Python 3.8+ via an optional PyO3 migration binding
+- Scope: the authoritative kernel only. LLM calls, experiments, RealFix / SWE-bench evaluation, embeddings, RDF/OWL and sandboxes remain in Python.
 
-| 蓝图阶段 | 状态 | 证据 |
+> **One-sentence architecture:** Rust decides *what happened, whether it is allowed, how to replay and how to verify*; Python decides *what candidates to propose, how experiments run and how external capabilities plug in*.
+
+---
+
+## The Idea: Origin, Reasoning, Evolution, Landing
+
+This section is the story of the project — where the idea came from, how it was reasoned through from first principles, how the design changed once it met the Python oracle, and what actually landed.
+
+### 1. The Beginning — why this kernel exists at all
+
+The idea did not start as "let us rewrite the project in Rust". It started with a reframing of what AgentRSI **is**.
+
+The existing Python codebase (`FIDES/adl_lite`) had already accumulated the raw material of a serious governance engine:
+
+- `Event` / `EventChain`: immutable events chained by SHA-256 hashes, with derived state;
+- `TaskRegistry` / `GovernedTaskRegistry`: task lifecycle with a governance wrapper;
+- `GateKeeper`: seven deterministic gates evaluated in a fixed order;
+- `AnchorSpec` / `AnchorChain`: versioned governance contracts and anchor history;
+- `EvolutionEngine` / `ArtifactEvolutionEngine`: charter checks, scenario replay, strict dominance, budgets, rollback, commit–reveal, scorecards and lineage;
+- `SignedApproval`: Ed25519 approvals binding candidate, scorecard, benchmark and engine;
+- `ExecutionLog`: execution receipts, Merkle roots and governance-chain anchoring;
+- `CRDTState`: mergeable status, confidence and counters;
+- Coq / Iris / TLA⁺ models and a pytest suite.
+
+So AgentRSI already had the *shape* of an event-sourced kernel. What it did not have was a single, explicit, durable, independently verifiable **authority**.
+
+The breakpoint was the gap between "event-driven" and "event-sourced":
+
+| Symptom in the Python-only system | Why it blocked a long-term authoritative core |
+|---|---|
+| `payload: dict[str, Any]` | No typed contract per event or schema version |
+| Model internals generating UUIDs and reading the clock | Non-deterministic decisions; replay depends on the host |
+| Hashing through `json.dumps(default=str)` with floats | Canonical bytes were implicit and fragile |
+| Resource locks held in in-process dictionaries | Ownership was not reconstructible from events |
+| Governance audit written as generic `MESSAGE` entries | Decisions were not typed evidence |
+| Rejected operations never entered the chain | Failures were unexplainable after the fact |
+| Recursive cancellation mutating several chains directly | Cross-stream operations had no explicit boundary |
+| Python and Coq CRDT ordering not fully aligned | One of them had to become the single authority |
+| Hash chain providing only local tamper visibility | Not the same as non-repudiation |
+
+On **2026-12-19**, the write-up `AgentRSI_Rust_Kernel_Rewrite_Blueprint.md` (v0.1) recorded the decision:
+
+1. AgentRSI should be defined as an **event-sourced, replayable, auditable agent governance and evolution engine** — not as a collection of Python agent scripts.
+2. Rewrite the **authoritative kernel** in Rust: event model, command decisions, state folding, governance gates, evolution acceptance, CRDT, hashing/signing, persistence interface, replay and independent audit.
+3. Do **not** rewrite the whole repository. Python keeps LLM calls, experiments, RealFix / SWE-bench, sandboxes, semantic web and scientific computing.
+4. Do **not** translate line by line. Treat existing Python, Coq, TLA⁺ and tests as the *semantic input* and rebuild explicit contracts and module boundaries.
+5. Do **not** do a big-bang switch. Build read-only verification and differential tests first, then shadow decisions, then cut over the authoritative write path.
+6. In the end there is **exactly one authoritative kernel**. Python is a client and experiment environment, never a permanently parallel second core.
+
+The first sentence of the new definition was the real turning point:
+
+> Persistent events are the source of truth for state; database current state, caches, dashboards and search indexes are only rebuildable projections. If a projection disagrees with the event stream, the event stream wins.
+
+### 2. The Thinking — first principles behind the design
+
+The design was derived from a small set of non-negotiable questions:
+
+*If all we have is an event stream, the Rust store and public inputs, can we independently reproduce: (a) whether a command was allowed, (b) exactly what was written, and (c) when two histories are equivalent?*
+
+Everything else follows from answering those three questions deterministically.
+
+#### 2.1 Three pure functions and strict boundaries
+
+```text
+decide(command, state, context, policy)
+    -> Accepted(events, audit, outbox)
+    -> Rejected(reason, optional audit)
+
+fold(state, event)
+    -> new_state | ApplyError
+
+verify(stream, policy_registry, key_registry)
+    -> AuditReport
+```
+
+- `decide` and `fold` are synchronous pure functions. They never append events, never verify signatures, never read a clock, never generate IDs, never perform IO and never use `unsafe` (`#![forbid(unsafe_code)]` on every crate).
+- All time, IDs, actors, policy references and expected versions enter through `CommandContext` supplied by the runtime.
+- Persistence, idempotency, optimistic concurrency, Outbox and Saga belong to the runtime layer.
+- `verify` never needs a running agent or an LLM.
+
+#### 2.2 Consistency and stream model
+
+- A single `append` modifies exactly one domain stream and atomically commits events, typed audit records and Outbox intents.
+- Streams are explicitly named: `cap:<id>`, `task:<id>`, `agent:<id>`, `policy:<id>`, `resource:<id>`, `evolution:<engine>:<lineage>`, `execlog:<capability>`, `audit:<engine>`.
+- `expected_version` implements optimistic concurrency: competing appends at the same version — exactly one wins, the rest receive `VersionConflict`.
+- A repeated `command_id` with the same request hash is an idempotent retry returning the original receipt; the same `command_id` with a different payload is `DuplicateCommandDifferentPayload`.
+- Cross-stream work (e.g. cascading cancellation) is an explicit deterministic Saga / Process Manager with shared `correlation_id` and `causation_id`; there is no global lock and no implicit cross-stream mutation.
+- Resource ownership is derived from `resource:<id>` streams; in-memory locks are only a cache and must be recoverable from events.
+
+#### 2.3 Encoding, arithmetic and ordering
+
+- **CanonicalV1Legacy** reproduces the bytes hashed by the Python `Event._compute_hash()` exactly (`json.dumps(obj, sort_keys=True, default=str)`, Python separators, `ensure_ascii=True`, floats rounded to 6 decimals with round-half-to-even). It exists *only* to verify historical events read-only. They are never rewritten in place.
+- **CanonicalV2** is strict: compact JSON, sorted object keys, integers only, lowercase hex, explicit nulls, no implicit Unicode normalization, bounded input size/depth/items/key length.
+- Hashes are domain-separated:
+  - event hash = `SHA256("AgentRSI/event/v2\0" || canonical(content))`
+  - signature = `Ed25519_sign("AgentRSI/event-signature/v2\0" || event_hash)`
+  - approval domain = `AgentRSI/approval/v2\0`; checkpoint domain = `AgentRSI/checkpoint/v2\0`
+- Confidence and trust are `u32` fixed-point in `0..=1_000_000`; Python floats are clamped, multiplied by `1e6`, rounded half-to-even and clamped again. No float appears in a governance decision. Example: `0.1234565 -> 123456`.
+- `stream_version` is the only authoritative ordering key; `recorded_at` is externally supplied metadata. There is no cross-stream global clock; checkpoints sort by stream ID, so their digest is order-independent.
+
+#### 2.4 Rejections are evidence, not silence
+
+- A rejected `decide` produces **zero domain events**, so the task chain only records accepted facts.
+- A rejection may emit a typed `GovernanceDecisionRecorded` / `RejectedAttempt` audit record on `audit:<engine>`, containing command hash, stream, expected version, policy ref, gate, rejection code and decision hash.
+- Failures are therefore explainable by joining two streams rather than polluting the task history.
+
+#### 2.5 No silent pass
+
+Unknown schema versions are `UnsupportedSchema`, missing policy or missing witness evidence is `missing_evidence`, signature/key problems never become a pass, and the CLI exits non-zero on anything other than `pass`. There is no silent fallback in the Python binding either: if the binding is missing or the kernel rejects, the write fails.
+
+#### 2.6 Single writer and migration boundary
+
+- The Rust kernel is the only implementation allowed to accept, decide and commit authoritative task events.
+- The PyO3 binding is explicitly a **migration interface** (ADR-010), used to run existing pytest and differential tests. It must not accumulate new governance logic.
+- The Python implementation is frozen as a differential oracle.
+
+#### 2.7 What was deliberately left out (non-goals)
+
+- No attempt to raise RealFix / SWE-bench solve rate as an acceptance metric for the rewrite.
+- No translation of the entire Python repository.
+- No distributed consensus or blockchain in the first phase.
+- No exactly-once claim for messaging (Outbox is at-least-once, consumers deduplicate by `message_id`).
+- No claim that cryptographic hashes equal business truth.
+- The Rust kernel never calls an LLM, database, system clock or network directly.
+
+### 3. The Transformation — what changed when the idea met the oracle
+
+The blueprint defined six phases with exit gates RG0–RG5. The idea survived, but several parts of it were corrected by differential evidence from the Python oracle.
+
+```text
+R0 Freeze specification and export baseline
+R1 Types, canonical codecs, crypto, read-only audit
+R2 Pure task/governance kernel and Python differential binding
+R3 Persistence, runtime, shadow decisions, Python cutover
+R4 Evolution, commit-reveal, execution attestation, checkpoints, independent semantic validation
+R5 Productionisation: threat model, runbooks, failover drill, SQLite, quotas, service facade
+```
+
+**R0 — Freeze the meaning.** Wrote ADR-001 … ADR-012 and exported a golden corpus straight from the Python implementation: 116 events across 8 scenarios (`normal`, `orphan`, `rework`, `resource_contention`, `rollback`, `multisig`, `capability`, `exec`) plus 5 GateKeeper decision vectors. The specification is now executable, not prose.
+
+**R1 — Make the bytes comparable.** Implemented the newtypes, both canonical codecs and SHA-256 / Ed25519 / Merkle. A subtle trap was found here: the golden generator had to reproduce Python's `_round_floats(6)` behavior or hashes would never match. The legacy event hash `8342c6a7…6a1a`, the chain hashes and the Merkle root `e31dd30a…fade` are reproduced byte for byte.
+
+**R2 — Prove the semantics.** Implemented `decide` / `fold` / `replay`, the task status machine, the seven gates in fixed order, rework-loop counting, resource streams, versioned anchors, CRDT presence merge, strict dominance and scorecards. The Python differential test immediately found a real bug: the Rust structure gate derived event keys from the dotted last segment (`task.submitted` → `submitted`) while the Python anchor key is `task_submit`. That was fixed with an explicit mapping. This is the first proof of the method: the oracle, not the specification text, decides whether equivalence holds.
+
+**R3 — Close the loop on exactly one writer.** This is where the original idea changed the most.
+
+- *First attempt:* "cutover" meant the Python registry submits a command and Rust appends the event, but Python still constructed and appended some authoritative events itself. That violated ADR-001's single-writer rule.
+- *Correction:* introduced the PyO3 `KernelSession` as the **single authoritative write entry**: it folds `TaskState` from its own Rust store, runs `decide`, builds canonical V2 envelopes, atomically appends with OCC + idempotency, returns receipts and supports an append-only JSONL journal that can rebuild an empty store. `FIDES/adl_lite/kernel_authority.py` now only submits commands and projects the envelopes returned by Rust; governed writes no longer emit a Python gate-audit side path.
+- *Related corrections forced by the same round:*
+  - `verify_jsonl` originally verified line by line, so from the second event of a stream it falsely reported `VersionGap`. It now groups by `stream_id`, verifies the whole stream, takes `from/to` from the group and checks `policy_ref` against an optional policy snapshot (`missing_evidence` when absent, `policy_ref_mismatch` when different).
+  - `fold_json` only updated version/head for a full `TaskState`; it now runs the real `Aggregate::fold` for complete states while keeping legacy head-linking for partial state objects.
+  - The Rust circuit breaker passed `prior_events: []` and tested `loops >= threshold`; it now carries `holder` and `prior_rework_loops` in `HandoffContext` and uses `prior + 1 >= threshold`, matching the Python oracle.
+  - The identity gate gained Python-governed prechecks (`RejectionCode::IdentityMismatch` for non-holder submits and for `validator == submitter`).
+  - Lifecycle differential testing was added: 7 scenarios, 37 steps (happy path, rework accept, circuit-breaker threshold, illegal transition, missing fields, non-holder submit, validator is submitter). Result: zero divergence.
+  - SQLite persistence was moved into its own workspace because `rusqlite/bundled` needs a C compiler; it implements the full atomic append transaction, OCC, idempotency, snapshots and Outbox rows.
+
+**R4 — Extend proof to evolution and execution.** Commit–reveal binding, extended approval domains with key versions and separation of duties, EXECUTE / ATTEST / CHALLENGE receipts and phase validation, transparency checkpoints binding `(stream_id, stream_version, head_hash)` sorted by stream ID with a domain-separated digest and witness signatures, and an independent semantic folder (`agentrsi-audit::semantic`) that does not reuse writer state types.
+
+**R5 — Make it operable.** STRIDE threat model, executable runbooks for audit / upgrade / rollback, a failover drill document backing every claim with actual command output, quota and tenant checks, a `KernelService` facade, and a multi-platform CI workflow (ubuntu + windows) that regenerates evidence and compares the canonical digest.
+
+**2026-12-20 — adversarial review.** The project's own rule is that documentation is not evidence. A first-principles review asked whether the six RG3/RG5 requirements survive inspection. It produced the defect table above; all items were fixed and re-verified by executing the gates. The review also listed what it *could not* prove (see *Residual risks and open work*).
+
+Summary of how the idea transformed:
+
+| Early idea | What reality forced | Landed form |
 |---|---|---|
-| R0 规范冻结与基线导出 | ✅ | ADR-001~012；`golden/corpus.jsonl`（116 条、8 场景、Python 权威导出）；`schemas/FORMAL-MAPPING.md` |
-| R1 类型 / Codec / 只读审计 | ✅ | CanonicalV1Legacy + V2、输入限制、SHA-256/Ed25519/Merkle、`verify_jsonl`、全 CLI 子命令 |
-| R2 任务与治理纯内核 | ✅ | 状态机、七门禁、返工计数、资源流、Anchor、Scorecard 支配、CRDT、独立语义验证器、PyO3 binding |
-| R3 持久化 / Runtime / Python 切换接口 | ✅ | 内存 + SQLite store、快照、Saga、Outbox 幂等、限流、服务门面、PyO3 binding（含 `KernelSession` 权威提交/幂等收据/JSONL journal 重放）；权威写入已切至 Rust（`kernel_authority.py`，fail-closed，无 Python fallback），影子报告零分叉（5 决策 + 116 事件 + 7 生命周期场景 37 步） |
-| R4 演化与执行证明 | ✅ | commit–reveal、扩展审批域、EXECUTE/ATTEST/CHALLENGE、TransparencyCheckpoint 摘要、独立语义验证 |
-| R5 扩展与生产化基础 | ✅* | 威胁模型评审、审计/升级/回滚手册、故障恢复演练、多租户配额与服务接口已交付；SQLite store 本地编译并通过 3 项测试（幂等/原子追加、版本冲突、快照往返）；*PostgreSQL 多实例与供应链签名发布属蓝图持续阶段 |
+| Shadow test is enough to prove equivalence | Differentials found real semantic bugs | Golden corpus + 5 decisions + 7 lifecycle scenarios as CI gates |
+| Cutover = Rust appends events | Python still constructed authoritative events | `KernelSession` as the single authoritative writer; Python projects receipts only |
+| Verify per JSONL line | Multi-event streams falsely reported version gaps | Group by `stream_id`, whole-stream verification, policy snapshot check |
+| Fold only links heads | Full `TaskState` was not semantically folded | Real `Aggregate::fold` for complete state, legacy behavior for partial maps |
+| Governance logic can live on both sides | Risk of two drifting cores | Rust decides; Python is frozen oracle; binding is migration-only |
+| Local hash chain is auditability | Not non-repudiation; JSONL/log can be rewritten by the writer | Transparency checkpoint + external witness interface; residual work flagged |
 
-## Crate 结构
+### 4. The Landing — what actually shipped
 
+The idea landed as a standalone Rust workspace in this repository, pushed as `sunnyang1/agentrsi-core`, with the Python oracle living in the sibling repository `sunnyang1/agentRSI` (`FIDES/`).
+
+#### 4.1 Status by blueprint phase
+
+| Phase | Status | Evidence |
+|---|---|---|
+| R0 Specification freeze and baseline export | Done | ADR-001…012; `schemas/FORMAL-MAPPING.md`; `golden/corpus.jsonl` (116 events / 8 scenarios, exported from the Python oracle) |
+| R1 Types / codec / read-only audit | Done | `CanonicalV1Legacy` + `CanonicalV2`, input limits, SHA-256 / Ed25519 / Merkle, `verify_jsonl`, full CLI |
+| R2 Pure governance kernel | Done | State machine, seven gates, rework counting, resource streams, anchors, Scorecard dominance, CRDT, independent semantic verifier, PyO3 binding |
+| R3 Persistence / runtime / Python cutover | Done | In-memory + SQLite stores, snapshots, Saga, Outbox idempotency, quotas, `KernelService`; authoritative writes cut over to Rust (`KernelSession`), fail-closed, zero shadow divergence (5 decisions, 116 events, 7 lifecycle scenarios / 37 steps); journal rebuilds projections from an empty store |
+| R4 Evolution and execution proof | Done | Commit–reveal, approval domain v2, EXECUTE / ATTEST / CHALLENGE, transparency checkpoint digest, independent semantic validation |
+| R5 Extension and productionisation | Done (core) / ongoing | Threat model review, audit/upgrade/rollback runbooks, failover drill, multi-tenant quota and service facade, SQLite crate builds and passes 3 tests. PostgreSQL multi-instance, external witness archive and signed supply-chain releases remain the blueprint's ongoing phase |
+
+#### 4.2 What was verified in this repository
+
+Re-run on 2026-12-20:
+
+| Gate | Result |
+|---|---|
+| `cargo test --workspace` | **64 passed, 0 failed** |
+| `cargo test --manifest-path crates/agentrsi-store-sqlite/Cargo.toml` | **3 passed** (idempotent atomic append, version conflict, snapshot round-trip) |
+| `cargo fmt --all -- --check` / `cargo clippy --workspace --all-targets -- -D warnings` | Clean (SQLite crate separately clean too) |
+| FIDES pytest through the PyO3 binding (7 files) | **81 passed, 7 skipped** |
+| `golden/shadow_report.py` | `decision_divergences: 0`, `hash_divergences: 0`, `lifecycle_divergences: 0` over 5 decisions + 116 events + 7 lifecycle scenarios / 37 steps |
+| `agentrsi audit verify --store evidence/kernel_stream_v2.jsonl --policy evidence/kernel_policy.json` | `status: pass`, `verified_range: [1,5]`, `head_hash: 9fcf4fb8…e6d3`, `projection_summary.consistent: true` |
+
+#### 4.3 Golden anchors
+
+| Artifact | Value |
+|---|---|
+| Legacy event hash | `8342c6a79a50bacaa8444866b9b1f56b684363735dbe69f8daa53ce8f6d26a1a` (byte-identical to Python) |
+| Merkle root | `e31dd30a…fade` — odd leaves duplicated exactly as in Python |
+| Cross-platform canonical digest | `9608943e7eddb252928af123bdaf6cc8b2102ca7c78e42fb96e22e2838b6c2` (UTC / Asia-Shanghai / America-Toronto, different locales, same digest) |
+| KernelSession stream | `task:runbook-v2`, 5 events, head `9fcf4fb867fe258f5660edc8208d78707a5d550e4cf93dbfe106d4fc8198e6d3` |
+| Policy | `adl-task-governance` v1, content hash `706598635b13021529a93f4aa8515fa32c49ebdb5666e5f276141d15bdd7c07d` |
+| Checkpoint digest | `6c26440c78986c690129afe37d0cd6d387d08e37f204be2c038e749a59568f68` |
+
+#### 4.4 Residual risks and open work (honest record)
+
+These are deliberately not hidden or "wished away":
+
+1. **Bare `KernelSession` calls skip four external gates.** Vocabulary, lineage, active-agent and resource-occupancy gates need external registries/resource streams. Without injection into `TaskState`, those four degrade to pass. Production must go through `KernelBackedGovernedTaskRegistry` (which runs the full Python seven-gate precheck before every write), or a future version must inject registries into `KernelSession`.
+2. **`ADLRSI_KERNEL_AUTHORITATIVE` is a deployment switch.** Unless set to a truthy value, plain Python registries can still write (useful for development and differential runs). Production must set it.
+3. **Audit does not yet enforce signature keys.** `verify_jsonl` / `verify_jsonl_binding` currently take an empty `public_keys` map; signature summaries are reported but not decisive until key distribution is wired in.
+4. **External witness archive, PostgreSQL multi-instance failover, and supply-chain signing / SBOM** are the ongoing R5 phase. SQLite single-writer deployment is the current concrete target.
+5. **GitHub Actions workflow is configured but was not observed running.** The same commands were re-verified locally on Windows; cross-OS claims are backed by the committed digest baseline and CI definition, not by a claimed green cloud run.
+6. **Cross-stream replay protection** (replaying old events into a new stream) is covered by `expected_version` + OCC + command idempotency; higher-level correlation validation belongs to the caller.
+
+---
+
+## Architecture as Landed
+
+```text
+┌──────────────────────────────────────────────────────────────┐
+│ Python / CLI / (future REST, MCP) / Experiments              │
+│ LLM, RealFix, SWE-bench, RDF, Embedding, tools               │
+└───────────────────────────┬──────────────────────────────────┘
+                            │ Command / Query / PyO3 binding
+┌───────────────────────────▼──────────────────────────────────┐
+│ Runtime: KernelSession, EnvelopeFactory, idempotency, OCC,   │
+│ Saga, Outbox consumer, quotas, KernelService                 │
+└───────────────────────────┬──────────────────────────────────┘
+                            │ pure calls
+┌───────────────────────────▼──────────────────────────────────┐
+│ Authoritative Rust Kernel                                    │
+│   decide  -> domain events + typed audit + outbox intents    │
+│   fold    -> deterministic state                             │
+│   verify  -> structural / hash / signature / semantic report │
+└───────────────────────────┬──────────────────────────────────┘
+                            │ EventStore trait / SnapshotStore
+┌───────────────────────────▼──────────────────────────────────┐
+│ Persistence: InMemoryEventStore · SQLite (standalone crate)  │
+│ streams, events, commands, audit, outbox, snapshots          │
+└───────────────────────────┬──────────────────────────────────┘
+                            │ independent read
+┌───────────────────────────▼──────────────────────────────────┐
+│ Audit CLI · Projections · Read Models                        │
+└──────────────────────────────────────────────────────────────┘
 ```
-types → codec → engine → governance / evolution / attestation
-              ↑
-store traits ← store-sqlite
-      ↑
-   runtime (saga, quota, service)
-      ↑
-audit / cli / py / conformance
+
+### Crate map (15 crates, ~7.7k lines of Rust)
+
+| Crate | Role | Notes |
+|---|---|---|
+| `agentrsi-types` | Newtypes, fixed-point values, command/event/decision/audit/Outbox types | No IO, clock or randomness; `Confidence`/`Trust` in `0..=1_000_000` |
+| `agentrsi-codec` | `CanonicalV1Legacy`, `CanonicalV2`, input limits | Replays Python `json.dumps` bytes; rejects oversized / over-nested / over-long input |
+| `agentrsi-crypto` | SHA-256, domain-separated Ed25519, Merkle | Merkle duplicates odd leaves to match Python |
+| `agentrsi-engine` | Pure `decide` / `fold` / `replay`, `Aggregate` trait | `#![forbid(unsafe_code)]`, no IO, no clock |
+| `agentrsi-governance` | Task state machine, seven gates, rework counting, resource flows, anchors | Also `crdt` max-join semilattice with commutativity / associativity / idempotence tests |
+| `agentrsi-evolution` | Strict dominance, Scorecard, approval domains v2, commit–reveal, checkpoint digest | `strict-dominance-v1` comparator |
+| `agentrsi-attestation` | EXECUTE / ATTEST / CHALLENGE, execution receipts, phase checks | Receipts bind input/output commitments, governance anchor and attestation root |
+| `agentrsi-store` | `EventStore` trait + in-memory store | Atomic append, command idempotency, OCC, no partial chain on failure |
+| `agentrsi-store-sqlite` | SQLite persistence (7 tables) | Standalone workspace (needs a C compiler); `rusqlite/bundled` |
+| `agentrsi-runtime` | `EnvelopeFactory`, command execution, Saga, Outbox consumption, quotas, `KernelService` | Sync boundary; tenant assertions; idempotent consumer |
+| `agentrsi-projections` | Rebuildable read models (e.g. task projection) | Never authoritative |
+| `agentrsi-audit` | L1 structure, L2 hash, L3 signature, L4 semantics, L6 projection consistency | Report statuses: `pass` / `fail` / `missing_evidence` / `unsupported` |
+| `agentrsi-cli` | `agentrsi audit verify / replay / explain / export-proof / diff / verify-checkpoint` | Non-zero exit on any non-pass |
+| `agentrsi-py` | PyO3 migration binding | `decide_json`, `fold_json`, `verify_jsonl_binding`, `legacy_hash_json`, `KernelSession` |
+| `agentrsi-conformance` | Golden vectors, 116-event corpus, property and differential tests | Works with `FIDES/` checkout or sibling oracle |
+
+Dependency direction:
+
+```text
+types → codec → crypto → engine → governance / evolution / attestation
+                                ↑
+                     runtime → projections
+                        ↑
+             store (trait) ← store-sqlite
+                        ↑
+           audit / cli / py / conformance
 ```
 
-- `agentrsi-types`：新类型、定点数、命令/事件/决策/审计/Outbox 类型
-- `agentrsi-codec`：CanonicalV1Legacy（复现 Python `json.dumps(sort_keys=True)`）、CanonicalV2、输入限制
-- `agentrsi-crypto`：SHA-256、Ed25519 域分离签名、Merkle（奇数叶复制与 Python 一致）
-- `agentrsi-engine`：`decide` / `fold` / `replay` 纯函数，无 IO、无 unsafe、无时钟
-- `agentrsi-governance`：TaskStatus 状态机、七门禁、返工计数、资源流、AnchorSpec、CRDT 权威 join
-- `agentrsi-evolution`：严格支配、Artifact/Anchor Scorecard、审批域 v2、commit–reveal、checkpoint 摘要
-- `agentrsi-attestation`：EXECUTE / ATTEST / CHALLENGE、收据与阶段字段校验
-- `agentrsi-store` / `agentrsi-store-sqlite`：EventStore trait、内存实现、SQLite 持久化（7 张表）
-- `agentrsi-runtime`：幂等执行、EnvelopeFactory、Saga、Outbox 消费幂等、多租户配额、服务门面
-- `agentrsi-audit`：L1–L6 报告、独立语义 fold（与 writer 分离）
-- `agentrsi-cli`：`audit verify/replay/explain/export-proof/diff/verify-checkpoint`
-- `agentrsi-py`：PyO3 `decide_json` / `fold_json`（完整 `TaskState` 走语义折叠）/ `verify_jsonl_binding` / `legacy_hash_json` 迁移接口，以及 `KernelSession`（唯一权威写入会话：折叠→decide→V2 信封→原子追加→幂等/journal）
-- `agentrsi-conformance`：黄金向量、116 条语料、性质与差分测试
+---
 
-## 构建与验证
+## Quick Start
 
-本机无 MSVC 链接器，使用 Rust GNU toolchain + 短路径 target：
+### Build and test (portable)
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace --all-targets
+cargo build -p agentrsi-cli
+cargo build -p agentrsi-py
+```
+
+The conformance crate expects the Python oracle in `FIDES/` (as CI checks it out) or in a sibling `../FIDES` directory. The golden scripts resolve the path through `CORE/FIDES` or the sibling layout.
+
+### Windows local development notes
+
+The original development host had no MSVC linker, so it used the GNU toolchain with a short target path to avoid MAX_PATH problems:
 
 ```bash
 export PATH="$HOME/.cargo/bin:$PATH"
@@ -49,22 +321,17 @@ export CARGO_TARGET_DIR=/c/ars
 cargo +stable-x86_64-pc-windows-gnu test --workspace
 cargo +stable-x86_64-pc-windows-gnu clippy --workspace --all-targets -- -D warnings
 cargo +stable-x86_64-pc-windows-gnu fmt --all -- --check
-cargo +stable-x86_64-pc-windows-gnu build -p agentrsi-py
-
-# wheel 构建 + 离线安装进 FIDES venv + pytest（7 个文件）
-RUSTUP_TOOLCHAIN=stable-x86_64-pc-windows-gnu python -m maturin build \
-  --manifest-path crates/agentrsi-py/Cargo.toml -o /c/ars/wheels
-FIDES/.venv/Scripts/python.exe -m pip install --no-index --no-deps --force-reinstall \
-  /c/ars/wheels/agentrsi_py-0.1.0-cp38-abi3-win_amd64.whl
-(cd ../FIDES && ./.venv/Scripts/python.exe -m pytest -q --basetemp=<workspace>/agentrsi-core/evidence/_ptmp \
-  tests/test_rust_kernel_binding.py tests/test_kernel_authority_cutover.py \
-  tests/test_maat_governance.py tests/test_agents_task.py \
-  tests/test_canonicalization.py tests/test_merkle.py tests/test_crdt_proofs.py)
 ```
 
-> 注：本机沙箱对系统临时目录的删除有拦截，pytest 的 `tmp_path` 清理会触发 `safe-delete` 错误；用工作区内的 `--basetemp` 可稳定得到汇总行（当前基线 `81 passed, 7 skipped`）。
+### SQLite store crate (separate workspace)
 
-`agentrsi-store-sqlite` 使用 `rusqlite/bundled`，需要 C 编译器，故保持独立 workspace。本机通过 `pip install ziglang` 获得 `zig cc`，并用一个轻量代理把 `gcc`/`ar` 调用转发给 zig（过滤 MSVC 风格参数、禁用默认 UBSan），已实际编译并运行：
+`agentrsi-store-sqlite` is excluded from the main workspace because `rusqlite/bundled` requires a C compiler. Linux CI and Windows CI with MSVC build it directly:
+
+```bash
+cargo test --manifest-path crates/agentrsi-store-sqlite/Cargo.toml
+```
+
+On the original Windows host without MSVC, `pip install ziglang` provided a `zig cc` shim (`gcc.exe` / `ar.exe` proxies that filter MSVC-style flags and disable default UBSan), after which the crate built and passed:
 
 ```bash
 export CC="C:/ars/cshim/gcc.exe" AR="C:/ars/cshim/ar.exe"
@@ -73,68 +340,168 @@ cargo +stable-x86_64-pc-windows-gnu test --manifest-path crates/agentrsi-store-s
 # 3 passed: snapshot_roundtrip / sqlite_append_is_idempotent_and_atomic / sqlite_detects_version_conflict
 ```
 
-该 crate 单独通过 `fmt --check` 与 `clippy --all-targets -- -D warnings`。Linux CI 自带 C 编译器，Windows CI 使用 MSVC。
+### PyO3 wheel and Python binding
 
-黄金语料重新生成（需 FIDES venv）：
+```bash
+# Build wheel (requires maturin in the active Python)
+RUSTUP_TOOLCHAIN=stable-x86_64-pc-windows-gnu python -m maturin build \
+  --manifest-path crates/agentrsi-py/Cargo.toml -o /c/ars/wheels
+
+# Offline install into the FIDES venv
+FIDES/.venv/Scripts/python.exe -m pip install --no-index --no-deps --force-reinstall \
+  /c/ars/wheels/agentrsi_py-0.1.0-cp38-abi3-win_amd64.whl
+```
+
+Without maturin, `python golden/binding_path.py` locates the built library (`agentrsi_py.dll` → `agentrsi_py.pyd` on Windows, `*.so` on POSIX) and prints a directory that can be put on `PYTHONPATH`. CI uses the same helper.
+
+Run the Python suite through the binding:
+
+```bash
+cd FIDES
+PYTHONPATH="<binding dir>" ./.venv/Scripts/python.exe -m pytest -q \
+  --basetemp=<workspace>/agentrsi-core/evidence/_ptmp \
+  tests/test_rust_kernel_binding.py tests/test_kernel_authority_cutover.py \
+  tests/test_maat_governance.py tests/test_agents_task.py \
+  tests/test_canonicalization.py tests/test_merkle.py tests/test_crdt_proofs.py
+# 81 passed, 7 skipped
+```
+
+> On the sandboxed Windows host, pytest's default `tmp_path` cleanup trips a `safe-delete` guard; using `--basetemp` inside the workspace produces the complete summary line. CI has no such restriction.
+
+---
+
+## Command Flow and Audit
+
+1. A client submits a command (actor, tenant, `command_id`, `expected_version`, `correlation_id`, `causation_id`, policy ref, payload).
+2. Runtime folds the stream's state from the Rust store and calls the pure `decide`, producing domain events, typed audit records and Outbox intents — or a typed rejection.
+3. Runtime builds canonical V2 envelopes (`EnvelopeFactory`), hashes/signs them, and asks the store to append atomically. OCC rejects stale versions; a repeated `command_id` with the same request hash returns the original receipt; a different payload conflicts.
+4. Rejections produce zero domain events; optional `GovernanceDecisionRecorded` records go to `audit:<engine>`.
+5. Projections are rebuilt by folding the event stream. They are read models, never facts.
+
+### CLI audit subcommands
+
+```bash
+BIN=target/debug/agentrsi   # or /c/ars/debug/agentrsi.exe
+
+# Legacy read-only fixture
+$BIN audit verify --store evidence/v2_stream.jsonl
+$BIN audit replay --stream task:t1 < evidence/v2_stream.jsonl
+
+# Rust-authored multi-event stream with required policy snapshot
+$BIN audit verify --store evidence/kernel_stream_v2.jsonl --policy evidence/kernel_policy.json
+$BIN audit replay --stream task:runbook-v2 --policy evidence/kernel_policy.json \
+  < evidence/kernel_stream_v2.jsonl
+
+# Compare snapshot head with replay head (exit 1 on mismatch)
+$BIN audit diff --stream task:runbook-v2 --snapshot evidence/kernel_snapshot.json \
+  < evidence/kernel_stream_v2.jsonl
+
+# Transparency checkpoint (missing witness signatures => missing_evidence, exit 1)
+$BIN audit verify-checkpoint --checkpoint evidence/checkpoint.json
+```
+
+Behavior guarantees:
+
+- Missing `--policy` for a stream whose events carry `policy_ref` returns `missing_evidence` and exit code 1; events are still structurally/hash verified.
+- A policy whose `policy_ref` does not match the events returns `fail` with `first_divergence.error_code = policy_ref_mismatch`.
+- `verify_jsonl` groups events by `stream_id`; multi-event streams are verified as a whole.
+- Python-side equivalent: `agentrsi_py.verify_jsonl_binding(jsonl_path, json.dumps({"policy": policy}))`.
+
+### KernelSession (authoritative write path)
+
+`KernelSession` is the PyO3 single-writer session used by `FIDES/adl_lite/kernel_authority.py`. One commit performs: fold from the Rust store → `decide` → canonical V2 envelope → atomic append → return receipt. It also supports an append-only JSONL journal (`ADLRSI_KERNEL_JOURNAL` or `journal_path=`) that replays into a fresh empty store at startup.
+
+Production cutover contract:
+
+- `ADLRSI_KERNEL_AUTHORITATIVE=1` makes plain `TaskRegistry` / `GovernedTaskRegistry` refuse to write (`single_writer` gate violation).
+- Authoritative writes must go through `KernelBackedGovernedTaskRegistry` (full Python precheck) backed by the Rust session.
+- Python never constructs or accepts authoritative events directly; its `EventChain` is a projection of committed Rust envelopes, and any write without a matching Rust commit is refused.
+
+---
+
+## Golden Evidence and Conformance
+
+| Evidence | What it proves |
+|---|---|
+| `golden/vectors.json` | Legacy hash `8342c6a7…6a1a`, rework loop count 1, Merkle root `e31dd30a…fade`, inclusion proofs reproduced in Rust |
+| `golden/corpus.jsonl` + `corpus_manifest.json` | 116 legacy events / 8 scenarios exported from Python; Rust reproduces every hash and chain root |
+| `golden/decisions.json` | 5 Python GateKeeper decision vectors; Rust `decide` matches allowed/gate |
+| `golden/shadow_report.py` → `evidence/shadow_report.json` | Zero divergence across 5 decisions, 116 events, 7 lifecycle scenarios / 37 steps |
+| `golden/cross_platform_digest.txt` | Same canonical digest `9608943e…b6c2` under 3 timezone/locale settings; CI compares ubuntu vs windows |
+| `evidence/kernel_stream_v2.jsonl` + `kernel_policy.json` + `kernel_snapshot.json` | 5-event Rust-authored stream; `audit verify` / `replay` / `diff` pass; policy is required evidence |
+| `evidence/checkpoint.json` | Checkpoint digest `6c26440c…8f68` and witness count |
+| `evidence/v2_stream.jsonl` | Legacy read-only fixture |
+
+Regenerate the corpus (requires the FIDES venv / oracle):
 
 ```bash
 FIDES/.venv/Scripts/python.exe golden/generate_corpus.py
+# or, with the binding on PYTHONPATH:
+python golden/generate_kernel_evidence.py
+python golden/shadow_report.py
 ```
 
-## 切换与生产化证据
+---
 
-| 蓝图条目 | 证据 |
+## Design Decisions (ADRs)
+
+All in `schemas/`:
+
+| ADR | Decision |
 |---|---|
-| §2.3(1) 旧格式可验证 | `tests/test_rust_kernel_binding.py::test_legacy_hash_json_reproduces_python_corpus`（116/116） |
-| §2.3(2) 跨平台规范化 | `evidence/CROSS_PLATFORM.md`；3 组 TZ/locale 摘要一致；CI ubuntu/windows 比对 `golden/cross_platform_digest.txt` |
-| §2.3(3) 零分叉 | `evidence/shadow_report.json`：5 决策 + 116 事件 + 7 生命周期场景（37 步），`decision/hash/lifecycle_divergences` 全为 0 |
-| §2.3(4) 权威写入只调 Rust | `FIDES/adl_lite/kernel_authority.py` + `tests/test_kernel_authority_cutover.py`（8 项）：每笔写入有 Rust receipt、journal 从空 store 重建投影、开关键关闭普通 Python registry（含 governed）、无 commit 的 Python 写入被拒、内核拒绝不动投影、返工阈值与 Python oracle 对齐、governed 写入不产生 Python audit 旁路、重试命令幂等 |
-| §2.3(5) 独立审计定位分叉 | `agentrsi audit verify/replay/diff`，篡改检测测试 |
-| §2.3(6) 并发/幂等/崩溃/重复投递 | `cargo test -p agentrsi-store`（5/5）、`evidence/FAILOVER_DRILL.md` |
-| §2.3(7) 现有 pytest 经 binding | `maturin build` 产出 `cp38-abi3` wheel 并离线安装后，81 passed / 7 skipped（binding + 6 个既有测试文件）；无需 PYTHONPATH |
-| §2.3(8) 形式化映射 | `schemas/FORMAL-MAPPING.md` |
-| RG3 影子无未解释分叉 / Python 写入关闭 | `golden/shadow_report.py`；`ADLRSI_KERNEL_AUTHORITATIVE=1` 生效 |
-| RG5 威胁模型 / 演练 / 手册 / 不依赖 Python 写入 | `docs/THREAT_MODEL.md`、`evidence/FAILOVER_DRILL.md`、`docs/RUNBOOKS.md`、cutover 测试 |
+| ADR-001 | Event-sourced single-writer kernel; pure `decide` / `fold` / `verify`; state is a projection |
+| ADR-002 | `CanonicalV1Legacy` read-only compatibility and strict `CanonicalV2` with domain-separated hashes |
+| ADR-003 | Fixed-point confidence/trust, round-half-to-even, `stream_version` ordering, no kernel clock |
+| ADR-004 | Stream boundaries, atomic audit/outbox, idempotent `command_id`, optimistic concurrency, explicit Saga |
+| ADR-005 | Python `CRDTState.merge` max-join is authoritative; legacy chain merge is a read-only projection |
+| ADR-006 | Rejections create zero domain events and may emit typed audit records on `audit:<engine>` |
+| ADR-007 | Cross-stream operations are deterministic Sagas with shared correlation/causation IDs |
+| ADR-008 | Versioned approval domain binding; key versions; revocation never erases history; separation of duties |
+| ADR-009 | Outbox and subscription idempotency by `message_id`; no exactly-once claim |
+| ADR-010 | PyO3 binding is a migration/differential interface, not a permanent hot path |
+| ADR-011 | Transparency checkpoints sorted by stream ID, domain-separated, external witnesses required as evidence |
+| ADR-012 | Legacy events preserved verbatim; rollback rules before/after V2 writes; per-context cutover |
 
-## 黄金一致性证据
+Formal mapping (Coq / TLA⁺ theorems ↔ Rust tests) lives in `schemas/FORMAL-MAPPING.md`.
 
-- Legacy 事件哈希：`8342c6a7…6a1a`（Python 逐字节一致）
-- 链哈希序列、Merkle 根 `e31dd30a…fade`、inclusion proof
-- `golden/corpus.jsonl`：116 条事件 / 8 场景，Rust 侧逐条复现 Python 哈希与 Merkle 根
-- `golden/decisions.json`：5 个 Python GateKeeper 决策向量，Rust 侧 allowed/gate 零分叉（此差分发现并修复了 structure gate 的 event key 映射 bug）
-- `golden/shadow_report.py` 生命周期差分：7 场景 / 37 步，Python governed registry oracle vs Rust `KernelSession.commit`，门禁结论与事件字段零分叉（覆盖 happy path、rework accept、circuit breaker 阈值、非法迁移、缺字段、非 holder submit、validator=submitter）
-- `evidence/kernel_stream_v2.jsonl`：`KernelSession` 提交的 5 事件流；`audit verify --policy evidence/kernel_policy.json` 为 `pass`，缺 policy 退 `missing_evidence`（退出码 1），策略不匹配退 `policy_ref_mismatch`
-- 定点数 `0.1234565 → 123456`（Python round-half-even）
+---
 
-## 第一性原理与对抗性审查（2026-12-20）
+## Documentation Index
 
-审查问题：若只有事件流、Rust store 与公开输入，能否独立复现「允许/拒绝、写了什么、何时等价」？结论以实跑门禁为据，不以文档声明为据。
+| Path | Purpose |
+|---|---|
+| `docs/THREAT_MODEL.md` | STRIDE review, trust boundaries, five security invariants, residual risk register |
+| `docs/RUNBOOKS.md` | Executable audit, upgrade, rollback and failover procedures |
+| `evidence/FAILOVER_DRILL.md` | Recorded command outputs for concurrency, idempotency, crash/recovery, checkpoint and cutover drills |
+| `evidence/CROSS_PLATFORM.md` | Timezone/locale digest consistency and replay determinism evidence |
+| `schemas/ADR-*.md` | Decision records |
+| `schemas/FORMAL-MAPPING.md` | Theorem → test mapping |
+| `golden/*.py` | Oracle export, decision vectors, evidence generation, shadow report |
+| `../AgentRSI_Rust_Kernel_Rewrite_Blueprint.md` (sibling workspace) | Full rewrite blueprint, including R0–R5 phase plan and RG gates |
 
-**发现并修复的真实缺陷**
+---
 
-| 缺陷 | 修复 | 验证 |
-|---|---|---|
-| Rust circuit breaker 传 `prior_events: []` 且判 `loops >= threshold`，与 Python `prior_loops + 1 >= threshold` 语义分叉 | `HandoffContext` 增加 `holder`/`prior_rework_loops`，`TaskState::decide` 传入折叠计数；改为 `prior + 1 >= threshold` | `circuit_breaker_threshold_matches_python`、`test_rework_threshold_matches_python_oracle` |
-| Rust identity 门禁缺 Python governed 预检（submit 非 holder、validator=提交人） | 新增 `RejectionCode::IdentityMismatch` 并在 identity 门禁前置校验 | 生命周期场景 `identity_non_holder_submit`、`validator_is_submitter` |
-| `verify_jsonl` 逐行独立验证，多事件流第 2 条起误报 `VersionGap`；未校验 policy 一致性 | 按 `stream_id` 分组整体 `verify_stream`，`from/to` 默认取组内 min/max；提供 policy 时比对 `policy_ref`，不匹配 `policy_ref_mismatch` | `verify_jsonl_groups_multi_event_stream`、`verify_stream_rejects_policy_mismatch`、CLI `audit verify --policy` |
-| Python 切换只是「提交事件」而仍由 Python 构造/追加权威事件，不满足 §13.2 单写者 | 新增 PyO3 `KernelSession`（折叠、decide、信封、原子追加、幂等收据、JSONL journal 重放）；`KernelAuthority` 改为发送命令并只投影 Rust 返回信封；governed 关闭 Python gate-audit 写链 | cutover 8 项测试；journal 空 store 重建投影一致 |
-| `fold_json` 对完整 `TaskState` 只更新 version/head_hash，不执行语义折叠 | 完整 `TaskState` 走 `Aggregate::fold`；局部状态对象保留旧的头链接行为 | `test_fold_json_performs_semantic_fold_for_full_task_state` |
-| 生命周期差分只覆盖 5 个决策向量，未覆盖多步状态机 | `shadow_report.py` 增加 7 场景 37 步 lifecycle 差分 | `lifecycle_divergences: 0` |
+## CI
 
-**已知残余风险（不伪造消除）**
+`.github/workflows/ci.yml` runs on `ubuntu-latest` and `windows-latest`:
 
-- 直接裸调 `KernelSession` 时，vocabulary / lineage / 活跃 agent / 资源占用四类门禁因无外部注册表而退化为 pass；生产必须经 `KernelBackedGovernedTaskRegistry`（每次写入先执行完整 Python 七门禁）或后续注入注册表/资源流。
-- `ADLRSI_KERNEL_AUTHORITATIVE` 是部署开关：未设置时普通 Python registry 仍可写（用于开发/差分）；生产必须设置。
-- `verify_jsonl` / `verify_jsonl_binding` 不验证签名公钥（`public_keys` 目前为空 map），签名摘要只报告不裁决；需接入密钥分发后再作为门禁。
-- 外部见证存档、PostgreSQL 多实例故障切换、供应链签名/SBOM 属蓝图 R5 持续阶段。
-- CI 配置已更新但未在 GitHub Actions 实跑；本机以相同命令逐项复验。
+1. Check out this repo and the `sunnyang1/agentRSI` Python oracle into `FIDES/`.
+2. Install the oracle editable with pytest.
+3. `cargo fmt --check`, `cargo clippy --all-targets -D warnings`, `cargo test --workspace --all-targets`, conformance tests.
+4. Build `agentrsi-py`, build a maturin wheel, install it offline and import it.
+5. Run the 7 Python test files through the binding.
+6. Regenerate/verify shadow report, `KernelSession` evidence and the cross-platform digest.
+7. Smoke-test every audit runbook command, including the expected non-zero `missing_evidence` path.
+8. Test the standalone SQLite crate and build the workspace in release mode.
+9. A separate `corpus-reproducibility` job regenerates the corpus and asserts no git diff.
 
-## 关键设计决策
+---
 
-见 `schemas/ADR-001` 至 `ADR-012`，以及 `schemas/FORMAL-MAPPING.md`（Coq/TLA⁺ 定理—测试映射）。核心边界：
+## Core Invariants (the whole project in six lines)
 
-1. 事件是唯一事实来源；状态是投影
-2. `decide` / `fold` 纯函数，不读时钟、不生成 ID、不做 IO
-3. 单流强一致，跨流显式 Saga
-4. 未知 Schema / 缺失证据 / 签名失败绝不静默通过
-5. 只有一个权威写入实现；Python 绑定仅为迁移接口
+1. Events are the only source of truth; state is a projection.
+2. `decide` / `fold` are pure; no clock, no IDs, no IO inside the kernel.
+3. Single-stream strong consistency; cross-stream work is an explicit Saga.
+4. Unknown schema / missing evidence / failed signatures never silently pass.
+5. There is only one authoritative writer implementation; Python is an oracle and client.
+6. Audit can independently point to the first structural, hash, semantic or projection divergence.
