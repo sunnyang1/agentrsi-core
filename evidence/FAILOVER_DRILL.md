@@ -397,4 +397,5 @@ PYTHONPATH=<binding> FIDES/.venv/Scripts/python.exe -m pytest -q \
 
 - 独立边界探针 4/4 已关闭：跨租户流隔离、跨租户拒绝审计 ID、CLI 混合输入提前打印 pass、`audit diff` 非真实校验。对应回归测试已固化在内存 / SQLite / CLI / Python 四层。
 - 区分记录：**原有测试通过** = §4（92 / 14 / 93）；**独立边界验收通过** = 本节（97 / 17 / 95）。两者不可互相替代。
+- 云端 CI：push `0e63c33` 触发 run `50605651779`，`test (ubuntu-latest)`、`test (windows-latest)`、`corpus-reproducibility` 三个任务最终状态均为 `success`（查询 GitHub Actions API 实得）；FIDES 侧 push `f537767` 的 `Compliance Ready Check` 为 success。
 - 仍未进入 P1：可信快照来源与生产签名闭环（当前新提交 V2 事件仍 `signatures: []`，full 模式只能 `missing_evidence`）、审计覆盖与故障读取语义、PostgreSQL 多实例/外部见证/供应链签名。
