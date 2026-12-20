@@ -2,13 +2,7 @@ name: agentrsi-core CI
 
 on:
   push:
-    paths: ["agentrsi-core/**", "FIDES/tests/test_rust_kernel_binding.py", "FIDES/tests/test_kernel_authority_cutover.py", ".github/workflows/ci.yml"]
   pull_request:
-    paths: ["agentrsi-core/**", "FIDES/tests/test_rust_kernel_binding.py", "FIDES/tests/test_kernel_authority_cutover.py", ".github/workflows/ci.yml"]
-
-defaults:
-  run:
-    working-directory: agentrsi-core
 
 jobs:
   test:
@@ -18,18 +12,22 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - name: Checkout FIDES (Python oracle)
+        uses: actions/checkout@v4
+        with:
+          repository: sunnyang1/agentRSI
+          path: FIDES
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: agentrsi-core
+          workspaces: .
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
       - name: Install FIDES + pytest
         run: python -m pip install -e FIDES pytest
-        working-directory: .
       - name: Format
         run: cargo fmt --all -- --check
       - name: Clippy
@@ -51,7 +49,7 @@ jobs:
       - name: PyO3 import + existing pytest through binding
         shell: bash
         run: |
-          PYMOD=$(cd agentrsi-core && python golden/binding_path.py)
+          PYMOD=$(python golden/binding_path.py)
           PYTHONPATH="$PYMOD" python -m pytest -q \
             FIDES/tests/test_rust_kernel_binding.py \
             FIDES/tests/test_kernel_authority_cutover.py \
@@ -60,7 +58,6 @@ jobs:
             FIDES/tests/test_canonicalization.py \
             FIDES/tests/test_merkle.py \
             FIDES/tests/test_crdt_proofs.py
-        working-directory: .
       - name: Shadow report (zero divergence gate)
         shell: bash
         run: |
@@ -106,14 +103,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Checkout FIDES (oracle)
+        uses: actions/checkout@v4
+        with:
+          repository: sunnyang1/agentRSI
+          path: FIDES
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
       - name: Install FIDES deps
         run: pip install -e FIDES
-        working-directory: .
       - name: Regenerate corpus and assert no diff
         run: |
           python golden/generate_corpus.py
           git diff --exit-code -- golden/corpus.jsonl golden/corpus_manifest.json
-        working-directory: agentrsi-core

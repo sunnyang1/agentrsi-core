@@ -24,8 +24,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent.parent
-FIDES = ROOT / "FIDES"
+CORE = HERE.parent
+ROOT = CORE.parent
+FIDES = next((p for p in (CORE / "FIDES", ROOT / "FIDES") if p.is_dir()), ROOT / "FIDES")
 sys.path.insert(0, str(FIDES))
 sys.path.insert(0, str(FIDES / "tests"))
 

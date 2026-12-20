@@ -16,7 +16,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 CORE = HERE.parent
-FIDES = CORE.parent / "FIDES"
+FIDES = next((p for p in (CORE / "FIDES", CORE.parent / "FIDES") if p.is_dir()), CORE.parent / "FIDES")
 sys.path.insert(0, str(FIDES))
 
 import agentrsi_py as kernel  # noqa: E402

@@ -7,7 +7,8 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-FIDES = HERE.parent.parent / "FIDES"
+CORE = HERE.parent
+FIDES = next((p for p in (CORE / "FIDES", CORE.parent / "FIDES") if p.is_dir()), CORE.parent / "FIDES")
 sys.path.insert(0, str(FIDES))
 
 from adl_lite.maat.anchor import AnchorSpec  # noqa: E402
