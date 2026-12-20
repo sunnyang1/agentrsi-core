@@ -75,11 +75,19 @@ def rust_decide(vector: dict) -> dict:
     context["actor"] = vector["actor"]
     state = dict(FIXTURES["state"])
     state["status"] = vector["current_status"]
+    snapshot = {
+        "schema_version": kernel.DECISION_CONTEXT_SCHEMA_VERSION,
+        "policy_revision": FIXTURES["policy"]["policy_ref"],
+        "known_capabilities": [],
+        "known_parents": [],
+        "active_actors": [vector["actor"]],
+    }
     return json.loads(kernel.decide_json(
         json.dumps(_command(vector)),
         json.dumps(state),
         json.dumps(context),
         json.dumps(FIXTURES["policy"]),
+        json.dumps(snapshot),
     ))
 
 

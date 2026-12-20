@@ -28,15 +28,27 @@ jobs:
           python-version: "3.11"
       - name: Install FIDES + pytest
         run: python -m pip install -e FIDES pytest
-      - name: Format
-        run: cargo fmt --all -- --check
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: Test (all crates)
+      - name: Format (workspace + standalone SQLite crate)
+        run: |
+          cargo fmt --all -- --check
+          cargo fmt --manifest-path crates/agentrsi-store-sqlite/Cargo.toml -- --check
+      - name: Clippy (workspace + standalone SQLite crate)
+        run: |
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo clippy --manifest-path crates/agentrsi-store-sqlite/Cargo.toml --all-targets -- -D warnings
+      - name: Test (all crates, includes P0 receipt/governance/audit/CLI suites)
         run: cargo test --workspace --all-targets
+      - name: P0 adversarial suites (explicit)
+        run: |
+          cargo test -p agentrsi-conformance --test p0_command_receipt --test p0_governance_parity --test p0_audit_fail_closed
+          cargo test -p agentrsi-cli --test p0_cli_fail_closed
       - name: Golden vectors and corpus
         run: cargo test -p agentrsi-conformance
-      - name: PyO3 binding build (exports fixtures)
+      - name: SQLite store (atomicity, crash rollback, concurrency; both platforms)
+        run: |
+          cargo test --manifest-path crates/agentrsi-store-sqlite/Cargo.toml
+          cargo test --manifest-path crates/agentrsi-store-sqlite/Cargo.toml --test p0_store_contract --test p0_atomicity
+      - name: PyO3 binding build from current commit (exports fixtures)
         run: cargo build -p agentrsi-py
       - name: PyO3 wheel build and import
         shell: bash
@@ -46,13 +58,14 @@ jobs:
           WHEEL=$(ls target/wheels/agentrsi_py-*.whl | head -1)
           python -m pip install --no-index --no-deps "$WHEEL"
           python -c "import agentrsi_py as k; assert hasattr(k, 'KernelSession'); print('wheel import', k.__version__, k.__file__)"
-      - name: PyO3 import + existing pytest through binding
+      - name: PyO3 import + existing pytest through freshly built binding
         shell: bash
         run: |
           PYMOD=$(python golden/binding_path.py)
           PYTHONPATH="$PYMOD" python -m pytest -q \
             FIDES/tests/test_rust_kernel_binding.py \
             FIDES/tests/test_kernel_authority_cutover.py \
+            FIDES/tests/test_kernel_adversarial.py \
             FIDES/tests/test_maat_governance.py \
             FIDES/tests/test_agents_task.py \
             FIDES/tests/test_canonicalization.py \
@@ -63,11 +76,12 @@ jobs:
         run: |
           PYMOD=$(python golden/binding_path.py)
           PYTHONPATH="$PYMOD" python golden/shadow_report.py
-      - name: Regenerate KernelSession evidence (journal + V2 stream)
+      - name: Regenerate KernelSession evidence (V2 stream)
         shell: bash
         run: |
           PYMOD=$(python golden/binding_path.py)
           PYTHONPATH="$PYMOD" python golden/generate_kernel_evidence.py
+          cargo run -p agentrsi-evolution --example sign_runbook_checkpoint
       - name: Cross-platform canonical digest
         shell: bash
         run: |
@@ -76,26 +90,38 @@ jobs:
           EXPECTED=$(cat golden/cross_platform_digest.txt)
           echo "actual=$ACTUAL expected=$EXPECTED"
           test "$ACTUAL" = "$EXPECTED"
-      - name: Audit runbook smoke (KernelSession evidence)
+      - name: Audit runbook smoke (fail-closed + legacy explicit mode)
         shell: bash
         run: |
           cargo build -p agentrsi-cli
           BIN=target/debug/agentrsi
-          # LEGACY single-event fixture (no policy_ref)
-          "$BIN" audit verify --store evidence/v2_stream.jsonl
-          "$BIN" audit replay --stream task:t1 < evidence/v2_stream.jsonl
-          # Rust-authored multi-event stream: policy snapshot is required evidence
-          "$BIN" audit verify --store evidence/kernel_stream_v2.jsonl --policy evidence/kernel_policy.json
-          "$BIN" audit replay --stream task:runbook-v2 --policy evidence/kernel_policy.json < evidence/kernel_stream_v2.jsonl
+          [ -x "$BIN.exe" ] && BIN="$BIN.exe"
+          # LEGACY single-event fixture (unsigned -> explicit hash_only mode)
+          "$BIN" audit verify --store evidence/v2_stream.jsonl --mode hash_only
+          "$BIN" audit replay --stream task:t1 --mode hash_only < evidence/v2_stream.jsonl
+          # Rust-authored multi-event stream: policy + explicit legacy mode
+          "$BIN" audit verify --store evidence/kernel_stream_v2.jsonl --policy evidence/kernel_policy.json --mode hash_only
+          "$BIN" audit replay --stream task:runbook-v2 --policy evidence/kernel_policy.json --mode hash_only < evidence/kernel_stream_v2.jsonl
           "$BIN" audit diff --stream task:runbook-v2 --snapshot evidence/kernel_snapshot.json < evidence/kernel_stream_v2.jsonl
-          "$BIN" audit verify-checkpoint --checkpoint evidence/checkpoint.json
-          # Missing policy must be a non-zero missing_evidence result, never pass
-          if "$BIN" audit verify --store evidence/kernel_stream_v2.jsonl >/dev/null; then
-            echo "expected missing_evidence failure without policy" >&2
+          # Full mode on unsigned fixtures must fail closed (missing_evidence)
+          if "$BIN" audit verify --store evidence/kernel_stream_v2.jsonl --policy evidence/kernel_policy.json >/dev/null; then
+            echo "expected missing_evidence in full mode without signatures" >&2
             exit 1
           fi
-      - name: SQLite store (needs C compiler)
-        run: cargo test --manifest-path crates/agentrsi-store-sqlite/Cargo.toml
+          # Missing policy must fail closed even in explicit legacy mode
+          if "$BIN" audit verify --store evidence/kernel_stream_v2.jsonl --mode hash_only >/dev/null; then
+            echo "expected missing_evidence without policy" >&2
+            exit 1
+          fi
+          # Empty input / malformed JSONL / missing stream must exit non-zero
+          if printf '' | "$BIN" audit replay --stream task:t1 --mode hash_only; then exit 1; fi
+          if printf '{broken}\n' | "$BIN" audit replay --stream task:t1 --mode hash_only; then exit 1; fi
+          # Checkpoint: real witness signature verifies only with the keyring
+          "$BIN" audit verify-checkpoint --checkpoint evidence/checkpoint.json --keyring evidence/checkpoint_keyring.json
+          if "$BIN" audit verify-checkpoint --checkpoint evidence/checkpoint.json >/dev/null; then
+            echo "expected missing_evidence without keyring" >&2
+            exit 1
+          fi
       - name: Release build
         run: cargo build --release --workspace
 
