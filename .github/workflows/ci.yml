@@ -27,7 +27,7 @@ jobs:
         with:
           python-version: "3.11"
       - name: Install FIDES + pytest
-        run: python -m pip install -e FIDES pytest
+        run: python -m pip install -e FIDES pytest numpy
       - name: Format (workspace + standalone SQLite crate)
         run: |
           cargo fmt --all -- --check
