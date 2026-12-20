@@ -1,0 +1,1316 @@
+{
+  "decisions": [
+    {
+      "match": true,
+      "name": "create_ok",
+      "python_allowed": true,
+      "python_gate": "all",
+      "rust_allowed": true,
+      "rust_code": null
+    },
+    {
+      "match": true,
+      "name": "claim_ok",
+      "python_allowed": true,
+      "python_gate": "all",
+      "rust_allowed": true,
+      "rust_code": null
+    },
+    {
+      "match": true,
+      "name": "submit_ok",
+      "python_allowed": true,
+      "python_gate": "all",
+      "rust_allowed": true,
+      "rust_code": null
+    },
+    {
+      "match": true,
+      "name": "bad_transition_claim_on_closed",
+      "python_allowed": false,
+      "python_gate": "state_machine",
+      "rust_allowed": false,
+      "rust_code": "InvalidTransition"
+    },
+    {
+      "match": true,
+      "name": "missing_structure_submit",
+      "python_allowed": false,
+      "python_gate": "structure",
+      "rust_allowed": false,
+      "rust_code": "InvalidStructure"
+    }
+  ],
+  "generated_at": "2026-12-20T00:21:14.796920+00:00",
+  "hashes": [
+    {
+      "event_id": "normal-evt-0001",
+      "match": true,
+      "python_hash": "013db493a7b7dc32f6297d1fb8b436f29c6d95592cdc3b06a26f760de4510a71",
+      "rust_hash": "013db493a7b7dc32f6297d1fb8b436f29c6d95592cdc3b06a26f760de4510a71",
+      "scenario": "normal"
+    },
+    {
+      "event_id": "normal-evt-0002",
+      "match": true,
+      "python_hash": "96893dce6a732e80d884afed1a2eb10d5df5d143bfd5e931c7dc30afb36d5080",
+      "rust_hash": "96893dce6a732e80d884afed1a2eb10d5df5d143bfd5e931c7dc30afb36d5080",
+      "scenario": "normal"
+    },
+    {
+      "event_id": "normal-evt-0003",
+      "match": true,
+      "python_hash": "d5fc4ec0e928496e476ead0808d1d0e9f558b76f9cde2b8064844ce57fbf52c6",
+      "rust_hash": "d5fc4ec0e928496e476ead0808d1d0e9f558b76f9cde2b8064844ce57fbf52c6",
+      "scenario": "normal"
+    },
+    {
+      "event_id": "normal-evt-0004",
+      "match": true,
+      "python_hash": "60ba0f2be4f8a34373b89c8d9bbda03ffca41ab170b617e29ce9d65b75fe9f6d",
+      "rust_hash": "60ba0f2be4f8a34373b89c8d9bbda03ffca41ab170b617e29ce9d65b75fe9f6d",
+      "scenario": "normal"
+    },
+    {
+      "event_id": "normal-evt-0005",
+      "match": true,
+      "python_hash": "93a686b3deb33fe1ed896841d6f066170fdc93caa27463631c64be1795ced2ba",
+      "rust_hash": "93a686b3deb33fe1ed896841d6f066170fdc93caa27463631c64be1795ced2ba",
+      "scenario": "normal"
+    },
+    {
+      "event_id": "normal-evt-0006",
+      "match": true,
+      "python_hash": "e7c14548c44daa52cf3d7913c6a5272a19c8fce8bd45ccb5325a08f680ffb24a",
+      "rust_hash": "e7c14548c44daa52cf3d7913c6a5272a19c8fce8bd45ccb5325a08f680ffb24a",
+      "scenario": "normal"
+    },
+    {
+      "event_id": "normal-evt-0007",
+      "match": true,
+      "python_hash": "b5487ea118520643bad1c8ec30a1b288384dcf1963cd75d7de8e247dca59ad73",
+      "rust_hash": "b5487ea118520643bad1c8ec30a1b288384dcf1963cd75d7de8e247dca59ad73",
+      "scenario": "normal"
+    },
+    {
+      "event_id": "normal-evt-0008",
+      "match": true,
+      "python_hash": "a63051348ce8989333c34733e7521d8727ceaf19ccbe4b1c197584f51a3a55aa",
+      "rust_hash": "a63051348ce8989333c34733e7521d8727ceaf19ccbe4b1c197584f51a3a55aa",
+      "scenario": "normal"
+    },
+    {
+      "event_id": "normal-evt-0009",
+      "match": true,
+      "python_hash": "3c133be097de023e1896079752036d60f132e8a9a963998f691a85881f6cd372",
+      "rust_hash": "3c133be097de023e1896079752036d60f132e8a9a963998f691a85881f6cd372",
+      "scenario": "normal"
+    },
+    {
+      "event_id": "normal-evt-0010",
+      "match": true,
+      "python_hash": "dae6574893937ae99440c65f120fb6cc087a6bb280b99d2bc8463a8cad17c910",
+      "rust_hash": "dae6574893937ae99440c65f120fb6cc087a6bb280b99d2bc8463a8cad17c910",
+      "scenario": "normal"
+    },
+    {
+      "event_id": "normal-evt-0011",
+      "match": true,
+      "python_hash": "5cff7435092e06ed671c7b445522b7229dba77b7e43d4c3d3fe0ed34e74598bc",
+      "rust_hash": "5cff7435092e06ed671c7b445522b7229dba77b7e43d4c3d3fe0ed34e74598bc",
+      "scenario": "normal"
+    },
+    {
+      "event_id": "orphan-evt-0001",
+      "match": true,
+      "python_hash": "e188461cb68d2b79fc7ac2f80da305b005850587ddffe3ff2c01451d40a1e587",
+      "rust_hash": "e188461cb68d2b79fc7ac2f80da305b005850587ddffe3ff2c01451d40a1e587",
+      "scenario": "orphan"
+    },
+    {
+      "event_id": "orphan-evt-0002",
+      "match": true,
+      "python_hash": "43186067fc9e42b977d3cdfaa866f85866f95094450d19b66896a0d11aa3b55a",
+      "rust_hash": "43186067fc9e42b977d3cdfaa866f85866f95094450d19b66896a0d11aa3b55a",
+      "scenario": "orphan"
+    },
+    {
+      "event_id": "orphan-evt-0003",
+      "match": true,
+      "python_hash": "86e94552aea3eab489d586379dda643f8c8082607b40366677e800f722d78fad",
+      "rust_hash": "86e94552aea3eab489d586379dda643f8c8082607b40366677e800f722d78fad",
+      "scenario": "orphan"
+    },
+    {
+      "event_id": "orphan-evt-0004",
+      "match": true,
+      "python_hash": "e20ced01b02c24feb61348e7c2888d8fe0ce1a414fb4fc7cf4261467314c7b29",
+      "rust_hash": "e20ced01b02c24feb61348e7c2888d8fe0ce1a414fb4fc7cf4261467314c7b29",
+      "scenario": "orphan"
+    },
+    {
+      "event_id": "orphan-evt-0005",
+      "match": true,
+      "python_hash": "19a622a7f9500d206e9eff460f9e5bc78725cfdf4942a0af92ce6370c7b7a346",
+      "rust_hash": "19a622a7f9500d206e9eff460f9e5bc78725cfdf4942a0af92ce6370c7b7a346",
+      "scenario": "orphan"
+    },
+    {
+      "event_id": "orphan-evt-0006",
+      "match": true,
+      "python_hash": "302b4815a1fbbee8f788f3fceb7d28af38d7100b7724984c728e6a52c3764245",
+      "rust_hash": "302b4815a1fbbee8f788f3fceb7d28af38d7100b7724984c728e6a52c3764245",
+      "scenario": "orphan"
+    },
+    {
+      "event_id": "orphan-evt-0007",
+      "match": true,
+      "python_hash": "0c105a7b9781eae4be7b9add4bd3fcdf889454998c22b6765a9eb6f7758a2f16",
+      "rust_hash": "0c105a7b9781eae4be7b9add4bd3fcdf889454998c22b6765a9eb6f7758a2f16",
+      "scenario": "orphan"
+    },
+    {
+      "event_id": "rework-evt-0001",
+      "match": true,
+      "python_hash": "13d38d41cbb7f1a6432e05b497c129a0d8a2d9d8b6297c48d51119d3782494e6",
+      "rust_hash": "13d38d41cbb7f1a6432e05b497c129a0d8a2d9d8b6297c48d51119d3782494e6",
+      "scenario": "rework"
+    },
+    {
+      "event_id": "rework-evt-0002",
+      "match": true,
+      "python_hash": "7d015381314cbbf47a7c43b8a920c263bd11ab6e8e46527e83a98a6c0b0d0458",
+      "rust_hash": "7d015381314cbbf47a7c43b8a920c263bd11ab6e8e46527e83a98a6c0b0d0458",
+      "scenario": "rework"
+    },
+    {
+      "event_id": "rework-evt-0003",
+      "match": true,
+      "python_hash": "c5aa373a5858e4b9f635721104cd17dddfe5f5bef83e5c948346255df4cf3dbd",
+      "rust_hash": "c5aa373a5858e4b9f635721104cd17dddfe5f5bef83e5c948346255df4cf3dbd",
+      "scenario": "rework"
+    },
+    {
+      "event_id": "rework-evt-0004",
+      "match": true,
+      "python_hash": "882f7a181a1500df02f3a40aa5175911b0b6299f613b64542358eed5d8efb7f5",
+      "rust_hash": "882f7a181a1500df02f3a40aa5175911b0b6299f613b64542358eed5d8efb7f5",
+      "scenario": "rework"
+    },
+    {
+      "event_id": "rework-evt-0005",
+      "match": true,
+      "python_hash": "205f5d00983764dc969c9159d27194e2382f8e2b55fc234c21acd0b7a350444b",
+      "rust_hash": "205f5d00983764dc969c9159d27194e2382f8e2b55fc234c21acd0b7a350444b",
+      "scenario": "rework"
+    },
+    {
+      "event_id": "rework-evt-0006",
+      "match": true,
+      "python_hash": "6511c5ec2d16c581b5ca0fd0e43b057a96fea63e7360446e8f54168f20dfbc0f",
+      "rust_hash": "6511c5ec2d16c581b5ca0fd0e43b057a96fea63e7360446e8f54168f20dfbc0f",
+      "scenario": "rework"
+    },
+    {
+      "event_id": "rework-evt-0007",
+      "match": true,
+      "python_hash": "0f0bb1eeca988a9eba3e5eab3a1c8b4fbe95af6ac558e1270f0e28b142329384",
+      "rust_hash": "0f0bb1eeca988a9eba3e5eab3a1c8b4fbe95af6ac558e1270f0e28b142329384",
+      "scenario": "rework"
+    },
+    {
+      "event_id": "rework-evt-0008",
+      "match": true,
+      "python_hash": "1ec8d2132be8751f4bd6a6736784c8d84cb76a3811ae91a754e14469c7ae6f1a",
+      "rust_hash": "1ec8d2132be8751f4bd6a6736784c8d84cb76a3811ae91a754e14469c7ae6f1a",
+      "scenario": "rework"
+    },
+    {
+      "event_id": "rework-evt-0009",
+      "match": true,
+      "python_hash": "95a92a9edb477f1fd45254b8b19d700989823e0aff94dc88647c7e1b6a2cd09e",
+      "rust_hash": "95a92a9edb477f1fd45254b8b19d700989823e0aff94dc88647c7e1b6a2cd09e",
+      "scenario": "rework"
+    },
+    {
+      "event_id": "rework-evt-0010",
+      "match": true,
+      "python_hash": "26d32d3288fac19d68d0e381a01ca1021c047dfcbe466513afebc3dfc27b5c9e",
+      "rust_hash": "26d32d3288fac19d68d0e381a01ca1021c047dfcbe466513afebc3dfc27b5c9e",
+      "scenario": "rework"
+    },
+    {
+      "event_id": "rework-evt-0011",
+      "match": true,
+      "python_hash": "4510b97f69633e96bc9bb345a695822bd0c02d4531dcb2248cb8ed5e540e93a1",
+      "rust_hash": "4510b97f69633e96bc9bb345a695822bd0c02d4531dcb2248cb8ed5e540e93a1",
+      "scenario": "rework"
+    },
+    {
+      "event_id": "rework-evt-0012",
+      "match": true,
+      "python_hash": "e2c8fe1c4fa52e0260ec16fb5e09a0aa8ab84005af5f1a97edf71a8c185e207e",
+      "rust_hash": "e2c8fe1c4fa52e0260ec16fb5e09a0aa8ab84005af5f1a97edf71a8c185e207e",
+      "scenario": "rework"
+    },
+    {
+      "event_id": "rework-evt-0013",
+      "match": true,
+      "python_hash": "b90ff4e1ffc043c845d71153ee2643e5f16669b29e984325b42c5ccf6790675a",
+      "rust_hash": "b90ff4e1ffc043c845d71153ee2643e5f16669b29e984325b42c5ccf6790675a",
+      "scenario": "rework"
+    },
+    {
+      "event_id": "rework-evt-0014",
+      "match": true,
+      "python_hash": "5a3d5476d7592167d4907c487de8bb09a9d0bcbab9fa57194a4450cbf94ffa42",
+      "rust_hash": "5a3d5476d7592167d4907c487de8bb09a9d0bcbab9fa57194a4450cbf94ffa42",
+      "scenario": "rework"
+    },
+    {
+      "event_id": "rework-evt-0015",
+      "match": true,
+      "python_hash": "49e14f1e7f8e0463225ee3e7c0d622b45898ad5dbd0bf0ab33305fcdcfe59f7b",
+      "rust_hash": "49e14f1e7f8e0463225ee3e7c0d622b45898ad5dbd0bf0ab33305fcdcfe59f7b",
+      "scenario": "rework"
+    },
+    {
+      "event_id": "rework-evt-0016",
+      "match": true,
+      "python_hash": "cb68bc449214aab61b050a81a82b58db21e49fc14a50547a51e0b56f827dfc2b",
+      "rust_hash": "cb68bc449214aab61b050a81a82b58db21e49fc14a50547a51e0b56f827dfc2b",
+      "scenario": "rework"
+    },
+    {
+      "event_id": "rework-evt-0017",
+      "match": true,
+      "python_hash": "9037ddfd8f4dccc65a24196dc2aa07f46d690ba128383fca615878e2964ae2bb",
+      "rust_hash": "9037ddfd8f4dccc65a24196dc2aa07f46d690ba128383fca615878e2964ae2bb",
+      "scenario": "rework"
+    },
+    {
+      "event_id": "resource_contention-evt-0001",
+      "match": true,
+      "python_hash": "427dd81c0f19a23b91fbe9adf473b29c7cad17cdd9f6b982dd9d3953c522a02c",
+      "rust_hash": "427dd81c0f19a23b91fbe9adf473b29c7cad17cdd9f6b982dd9d3953c522a02c",
+      "scenario": "resource_contention"
+    },
+    {
+      "event_id": "resource_contention-evt-0002",
+      "match": true,
+      "python_hash": "87d15c0d3a1d532cc602930450c82c2a87932a25ebb5afcd207ce304993c6b6f",
+      "rust_hash": "87d15c0d3a1d532cc602930450c82c2a87932a25ebb5afcd207ce304993c6b6f",
+      "scenario": "resource_contention"
+    },
+    {
+      "event_id": "resource_contention-evt-0003",
+      "match": true,
+      "python_hash": "13f35f0680e99233de52aa2f6a410806c72a9182d4d839608330a5fd35a50f0f",
+      "rust_hash": "13f35f0680e99233de52aa2f6a410806c72a9182d4d839608330a5fd35a50f0f",
+      "scenario": "resource_contention"
+    },
+    {
+      "event_id": "resource_contention-evt-0004",
+      "match": true,
+      "python_hash": "40e85e198122450258364b5b210b7f2d943d27b5b408eb976eaaa241506d047c",
+      "rust_hash": "40e85e198122450258364b5b210b7f2d943d27b5b408eb976eaaa241506d047c",
+      "scenario": "resource_contention"
+    },
+    {
+      "event_id": "resource_contention-evt-0005",
+      "match": true,
+      "python_hash": "9199528c5bd26120ca9c5e13270e08dd892b556043360ae0187d4953b94329b8",
+      "rust_hash": "9199528c5bd26120ca9c5e13270e08dd892b556043360ae0187d4953b94329b8",
+      "scenario": "resource_contention"
+    },
+    {
+      "event_id": "resource_contention-evt-0006",
+      "match": true,
+      "python_hash": "86e705856053711b5c33b562589945be85b35eaac97ecb9503066d36b8dd960d",
+      "rust_hash": "86e705856053711b5c33b562589945be85b35eaac97ecb9503066d36b8dd960d",
+      "scenario": "resource_contention"
+    },
+    {
+      "event_id": "resource_contention-evt-0007",
+      "match": true,
+      "python_hash": "03a62147080f4ad4ed311c7517caffc30323a9a38f494270b5269f4d2b6f7d0d",
+      "rust_hash": "03a62147080f4ad4ed311c7517caffc30323a9a38f494270b5269f4d2b6f7d0d",
+      "scenario": "resource_contention"
+    },
+    {
+      "event_id": "resource_contention-evt-0008",
+      "match": true,
+      "python_hash": "4ea48b066649b958e28693342a43df27679d4bfbc80d6bbff6a07d7ac39eee9e",
+      "rust_hash": "4ea48b066649b958e28693342a43df27679d4bfbc80d6bbff6a07d7ac39eee9e",
+      "scenario": "resource_contention"
+    },
+    {
+      "event_id": "resource_contention-evt-0009",
+      "match": true,
+      "python_hash": "39db1b832b709f6be4cf55eda382d8e2af0012adff46121e15ae2c1446ef290d",
+      "rust_hash": "39db1b832b709f6be4cf55eda382d8e2af0012adff46121e15ae2c1446ef290d",
+      "scenario": "resource_contention"
+    },
+    {
+      "event_id": "resource_contention-evt-0010",
+      "match": true,
+      "python_hash": "f91d6c07e4b763bbbe1ce65d171cd61017587cbef828e8b78835703f669edbee",
+      "rust_hash": "f91d6c07e4b763bbbe1ce65d171cd61017587cbef828e8b78835703f669edbee",
+      "scenario": "resource_contention"
+    },
+    {
+      "event_id": "resource_contention-evt-0011",
+      "match": true,
+      "python_hash": "5b27c7a3d2b961dbd18211ef33631950c983bc5ea50916dc26743424467fa357",
+      "rust_hash": "5b27c7a3d2b961dbd18211ef33631950c983bc5ea50916dc26743424467fa357",
+      "scenario": "resource_contention"
+    },
+    {
+      "event_id": "resource_contention-evt-0012",
+      "match": true,
+      "python_hash": "030f4601a032e5105f5d98321b7377b74888a5b84329074cd3563a2b2b18fc35",
+      "rust_hash": "030f4601a032e5105f5d98321b7377b74888a5b84329074cd3563a2b2b18fc35",
+      "scenario": "resource_contention"
+    },
+    {
+      "event_id": "resource_contention-evt-0013",
+      "match": true,
+      "python_hash": "a60d7aabc5fff06077b8b25fa2859d70c78733ceed80abe50b764454e1abac41",
+      "rust_hash": "a60d7aabc5fff06077b8b25fa2859d70c78733ceed80abe50b764454e1abac41",
+      "scenario": "resource_contention"
+    },
+    {
+      "event_id": "resource_contention-evt-0014",
+      "match": true,
+      "python_hash": "bc58e2e6d0330b84635cb5fbf6b740e686c2abbeb5ea9f0bcb8e450fe26559df",
+      "rust_hash": "bc58e2e6d0330b84635cb5fbf6b740e686c2abbeb5ea9f0bcb8e450fe26559df",
+      "scenario": "resource_contention"
+    },
+    {
+      "event_id": "rollback-evt-0001",
+      "match": true,
+      "python_hash": "8230b7647380d3797cf4cac4439b1fae8404ddaef2fbb759d994ccfaa8d5fe6d",
+      "rust_hash": "8230b7647380d3797cf4cac4439b1fae8404ddaef2fbb759d994ccfaa8d5fe6d",
+      "scenario": "rollback"
+    },
+    {
+      "event_id": "rollback-evt-0002",
+      "match": true,
+      "python_hash": "e43aabbc63f7b668876c2437f7b70dc65dca5576840dc1a3b62b76f4a4c6de6a",
+      "rust_hash": "e43aabbc63f7b668876c2437f7b70dc65dca5576840dc1a3b62b76f4a4c6de6a",
+      "scenario": "rollback"
+    },
+    {
+      "event_id": "rollback-evt-0003",
+      "match": true,
+      "python_hash": "b9e24a8ea8f4718ea67659c75ea2cfe498962e7f0f27eb11ea6526eb343ecc65",
+      "rust_hash": "b9e24a8ea8f4718ea67659c75ea2cfe498962e7f0f27eb11ea6526eb343ecc65",
+      "scenario": "rollback"
+    },
+    {
+      "event_id": "rollback-evt-0004",
+      "match": true,
+      "python_hash": "ce8d5d1d2914b05dc7bf8bce2c3c67d6e99e403c476e21f946d7d9428b93ad4e",
+      "rust_hash": "ce8d5d1d2914b05dc7bf8bce2c3c67d6e99e403c476e21f946d7d9428b93ad4e",
+      "scenario": "rollback"
+    },
+    {
+      "event_id": "rollback-evt-0005",
+      "match": true,
+      "python_hash": "f9496a0f12eca0e3e26ac8fc43616e7bd06cb3de608f8d3d87776a6145f5e7cc",
+      "rust_hash": "f9496a0f12eca0e3e26ac8fc43616e7bd06cb3de608f8d3d87776a6145f5e7cc",
+      "scenario": "rollback"
+    },
+    {
+      "event_id": "rollback-evt-0006",
+      "match": true,
+      "python_hash": "7cabfc0998447c017bdf9d3e49d7c80435e6555ae5024736dcd854ce761e0cca",
+      "rust_hash": "7cabfc0998447c017bdf9d3e49d7c80435e6555ae5024736dcd854ce761e0cca",
+      "scenario": "rollback"
+    },
+    {
+      "event_id": "rollback-evt-0007",
+      "match": true,
+      "python_hash": "1df5afce3fa19ecbafe8193276e55a743704e4e72d479ae1df599c8c190400f6",
+      "rust_hash": "1df5afce3fa19ecbafe8193276e55a743704e4e72d479ae1df599c8c190400f6",
+      "scenario": "rollback"
+    },
+    {
+      "event_id": "rollback-evt-0008",
+      "match": true,
+      "python_hash": "fe30f3390b7d7f1286e08c6ff70a5f0439e016b965d16d8fd88d4acac74e05ff",
+      "rust_hash": "fe30f3390b7d7f1286e08c6ff70a5f0439e016b965d16d8fd88d4acac74e05ff",
+      "scenario": "rollback"
+    },
+    {
+      "event_id": "rollback-evt-0009",
+      "match": true,
+      "python_hash": "3b94bd6f02e64499699cf95f5701c2770176e3719d83a6e9912d6d6f28e6008c",
+      "rust_hash": "3b94bd6f02e64499699cf95f5701c2770176e3719d83a6e9912d6d6f28e6008c",
+      "scenario": "rollback"
+    },
+    {
+      "event_id": "rollback-evt-0010",
+      "match": true,
+      "python_hash": "8c8e34532dcacde1f6a42e42add470fa4aff8dc84ca675a3880c596eb23fbffc",
+      "rust_hash": "8c8e34532dcacde1f6a42e42add470fa4aff8dc84ca675a3880c596eb23fbffc",
+      "scenario": "rollback"
+    },
+    {
+      "event_id": "rollback-evt-0011",
+      "match": true,
+      "python_hash": "b76e53f1f24e1b8a7d54c64cf1c9edc269b6f5db7f0261183e98e657dd16a350",
+      "rust_hash": "b76e53f1f24e1b8a7d54c64cf1c9edc269b6f5db7f0261183e98e657dd16a350",
+      "scenario": "rollback"
+    },
+    {
+      "event_id": "rollback-evt-0012",
+      "match": true,
+      "python_hash": "c931aa6c3eacae6596f7eee084d01c843b4f74c10a2f9771f85304bd12186075",
+      "rust_hash": "c931aa6c3eacae6596f7eee084d01c843b4f74c10a2f9771f85304bd12186075",
+      "scenario": "rollback"
+    },
+    {
+      "event_id": "rollback-evt-0013",
+      "match": true,
+      "python_hash": "6926577f17c840c896c66af8f24f6614b9466f3f1d3f86df46fd0f9117a7fcae",
+      "rust_hash": "6926577f17c840c896c66af8f24f6614b9466f3f1d3f86df46fd0f9117a7fcae",
+      "scenario": "rollback"
+    },
+    {
+      "event_id": "rollback-evt-0014",
+      "match": true,
+      "python_hash": "ed047c3b361387fb566e9b6811c1398801d2dabded98b36bef0e9ee3d6d116f9",
+      "rust_hash": "ed047c3b361387fb566e9b6811c1398801d2dabded98b36bef0e9ee3d6d116f9",
+      "scenario": "rollback"
+    },
+    {
+      "event_id": "multisig-evt-0001",
+      "match": true,
+      "python_hash": "9c5e719ad16600942c295ab62a90591a0967bf30b81dae558bccd459cc6d4913",
+      "rust_hash": "9c5e719ad16600942c295ab62a90591a0967bf30b81dae558bccd459cc6d4913",
+      "scenario": "multisig"
+    },
+    {
+      "event_id": "multisig-evt-0002",
+      "match": true,
+      "python_hash": "bd1c97ac9f5f9a10b71a5b0c1428892541f380ec594af5c9617269fbe7941a71",
+      "rust_hash": "bd1c97ac9f5f9a10b71a5b0c1428892541f380ec594af5c9617269fbe7941a71",
+      "scenario": "multisig"
+    },
+    {
+      "event_id": "multisig-evt-0003",
+      "match": true,
+      "python_hash": "ba4b4cdeace8252543efffa64d3fa42239d8b4c565d264873e659051f85e85d7",
+      "rust_hash": "ba4b4cdeace8252543efffa64d3fa42239d8b4c565d264873e659051f85e85d7",
+      "scenario": "multisig"
+    },
+    {
+      "event_id": "multisig-evt-0004",
+      "match": true,
+      "python_hash": "415380093f0abbd5825146ce1f4cdb90d8f1be510cfab1ce39d82cac4402fd72",
+      "rust_hash": "415380093f0abbd5825146ce1f4cdb90d8f1be510cfab1ce39d82cac4402fd72",
+      "scenario": "multisig"
+    },
+    {
+      "event_id": "multisig-evt-0005",
+      "match": true,
+      "python_hash": "095a679759381bd95e1e478c1285ddc39dad07aa789f2934f73774c9fbd3660c",
+      "rust_hash": "095a679759381bd95e1e478c1285ddc39dad07aa789f2934f73774c9fbd3660c",
+      "scenario": "multisig"
+    },
+    {
+      "event_id": "multisig-evt-0006",
+      "match": true,
+      "python_hash": "352352827f073a32bd30a06fdc5b03e1353b58a2d3d1f33bf1caa558e432ac09",
+      "rust_hash": "352352827f073a32bd30a06fdc5b03e1353b58a2d3d1f33bf1caa558e432ac09",
+      "scenario": "multisig"
+    },
+    {
+      "event_id": "multisig-evt-0007",
+      "match": true,
+      "python_hash": "e3bf3d7df54fd189aa553e6852b5c52186957b320f23693c8c7007ad12947bdd",
+      "rust_hash": "e3bf3d7df54fd189aa553e6852b5c52186957b320f23693c8c7007ad12947bdd",
+      "scenario": "multisig"
+    },
+    {
+      "event_id": "multisig-evt-0008",
+      "match": true,
+      "python_hash": "d567bbbfc9c18816fb14b3aa1eef3697d5c495e093aa1a4d7029b54234ec732a",
+      "rust_hash": "d567bbbfc9c18816fb14b3aa1eef3697d5c495e093aa1a4d7029b54234ec732a",
+      "scenario": "multisig"
+    },
+    {
+      "event_id": "multisig-evt-0009",
+      "match": true,
+      "python_hash": "b389559e6976975e684e4b6a9e387520883560c42c50dbcc07481de9f41c742c",
+      "rust_hash": "b389559e6976975e684e4b6a9e387520883560c42c50dbcc07481de9f41c742c",
+      "scenario": "multisig"
+    },
+    {
+      "event_id": "multisig-evt-0010",
+      "match": true,
+      "python_hash": "a84a04b62838ac12429803a36c305276f4c76549e20eba125c8fc6d9114ba3d6",
+      "rust_hash": "a84a04b62838ac12429803a36c305276f4c76549e20eba125c8fc6d9114ba3d6",
+      "scenario": "multisig"
+    },
+    {
+      "event_id": "multisig-evt-0011",
+      "match": true,
+      "python_hash": "4700aa57d57d1fa4103e0cb22fe84bbd6d35c3f4895a2a4fc429f5b5f1c3036c",
+      "rust_hash": "4700aa57d57d1fa4103e0cb22fe84bbd6d35c3f4895a2a4fc429f5b5f1c3036c",
+      "scenario": "multisig"
+    },
+    {
+      "event_id": "multisig-evt-0012",
+      "match": true,
+      "python_hash": "b09d6d8db7e4697298a04b35ba0a32fe12f3e9240c618a172c6d4b5415e3dd82",
+      "rust_hash": "b09d6d8db7e4697298a04b35ba0a32fe12f3e9240c618a172c6d4b5415e3dd82",
+      "scenario": "multisig"
+    },
+    {
+      "event_id": "multisig-evt-0013",
+      "match": true,
+      "python_hash": "4989996b31059eb6af6aea695487863143841d2f2f8896f704c11c69c96d4a00",
+      "rust_hash": "4989996b31059eb6af6aea695487863143841d2f2f8896f704c11c69c96d4a00",
+      "scenario": "multisig"
+    },
+    {
+      "event_id": "multisig-evt-0014",
+      "match": true,
+      "python_hash": "dca7cd2e65377ef858f4e391a82d464f8d6bd6b1591bf626bfca7902a1209e4b",
+      "rust_hash": "dca7cd2e65377ef858f4e391a82d464f8d6bd6b1591bf626bfca7902a1209e4b",
+      "scenario": "multisig"
+    },
+    {
+      "event_id": "capability_lifecycle-evt-0001",
+      "match": true,
+      "python_hash": "749ca90493488c0323afa677bf9aa05bdb3b3f07718dd08b8075590c501f53d1",
+      "rust_hash": "749ca90493488c0323afa677bf9aa05bdb3b3f07718dd08b8075590c501f53d1",
+      "scenario": "capability_lifecycle"
+    },
+    {
+      "event_id": "capability_lifecycle-evt-0002",
+      "match": true,
+      "python_hash": "92635f89faa6980cb6197a9a17ebd16f71724a9f5d5d2febe7c1d107bf8a1d69",
+      "rust_hash": "92635f89faa6980cb6197a9a17ebd16f71724a9f5d5d2febe7c1d107bf8a1d69",
+      "scenario": "capability_lifecycle"
+    },
+    {
+      "event_id": "capability_lifecycle-evt-0003",
+      "match": true,
+      "python_hash": "4f0c45f1bc390b53930016a98bcbde24f4c85bd9dcf4ce80ca565cc8a49bac56",
+      "rust_hash": "4f0c45f1bc390b53930016a98bcbde24f4c85bd9dcf4ce80ca565cc8a49bac56",
+      "scenario": "capability_lifecycle"
+    },
+    {
+      "event_id": "capability_lifecycle-evt-0004",
+      "match": true,
+      "python_hash": "45cf5cca10b38e07205b2c65c281504517419dc29c16eff7d45b6b69a7fc2e67",
+      "rust_hash": "45cf5cca10b38e07205b2c65c281504517419dc29c16eff7d45b6b69a7fc2e67",
+      "scenario": "capability_lifecycle"
+    },
+    {
+      "event_id": "capability_lifecycle-evt-0005",
+      "match": true,
+      "python_hash": "4f49c9280d91609da88e6ef88c7f01e647da0ce93f398529aea996f9dbfc6043",
+      "rust_hash": "4f49c9280d91609da88e6ef88c7f01e647da0ce93f398529aea996f9dbfc6043",
+      "scenario": "capability_lifecycle"
+    },
+    {
+      "event_id": "capability_lifecycle-evt-0006",
+      "match": true,
+      "python_hash": "239eaf1f85b5863c454065b0905a4d188a8a91b44471608fae274a5cb126adbf",
+      "rust_hash": "239eaf1f85b5863c454065b0905a4d188a8a91b44471608fae274a5cb126adbf",
+      "scenario": "capability_lifecycle"
+    },
+    {
+      "event_id": "capability_lifecycle-evt-0007",
+      "match": true,
+      "python_hash": "189e2318baaa5cd3b3b5735f10a51f3b4df7ef203567dbe2c3047c3c140a38ac",
+      "rust_hash": "189e2318baaa5cd3b3b5735f10a51f3b4df7ef203567dbe2c3047c3c140a38ac",
+      "scenario": "capability_lifecycle"
+    },
+    {
+      "event_id": "capability_lifecycle-evt-0008",
+      "match": true,
+      "python_hash": "91130b07e9a13cc9ffa4239ba6ecbcf5c9e68a980850593e14986a9551180f55",
+      "rust_hash": "91130b07e9a13cc9ffa4239ba6ecbcf5c9e68a980850593e14986a9551180f55",
+      "scenario": "capability_lifecycle"
+    },
+    {
+      "event_id": "capability_lifecycle-evt-0009",
+      "match": true,
+      "python_hash": "36123dfdab1c644d1fe02f5ce806af8051b54d4124edfaf485ba4557cf8f297f",
+      "rust_hash": "36123dfdab1c644d1fe02f5ce806af8051b54d4124edfaf485ba4557cf8f297f",
+      "scenario": "capability_lifecycle"
+    },
+    {
+      "event_id": "capability_lifecycle-evt-0010",
+      "match": true,
+      "python_hash": "6d45d70695e290c7f0599f0f9bcacc05518ec93a1030f4bc9544bc1f05e2f299",
+      "rust_hash": "6d45d70695e290c7f0599f0f9bcacc05518ec93a1030f4bc9544bc1f05e2f299",
+      "scenario": "capability_lifecycle"
+    },
+    {
+      "event_id": "capability_lifecycle-evt-0011",
+      "match": true,
+      "python_hash": "aa20537d1eec9ed75f10cf6ce107799cc0863be123e3c6a4b3a31a65320ba63b",
+      "rust_hash": "aa20537d1eec9ed75f10cf6ce107799cc0863be123e3c6a4b3a31a65320ba63b",
+      "scenario": "capability_lifecycle"
+    },
+    {
+      "event_id": "capability_lifecycle-evt-0012",
+      "match": true,
+      "python_hash": "7cec63c06ea638c2792526d259cb9685b751ee129ebb107f8605513d477557ed",
+      "rust_hash": "7cec63c06ea638c2792526d259cb9685b751ee129ebb107f8605513d477557ed",
+      "scenario": "capability_lifecycle"
+    },
+    {
+      "event_id": "capability_lifecycle-evt-0013",
+      "match": true,
+      "python_hash": "edf2072281d4490530e72e1ca5c9b7a9060bbc9c6776cbe39ed1be9e5d97d3c8",
+      "rust_hash": "edf2072281d4490530e72e1ca5c9b7a9060bbc9c6776cbe39ed1be9e5d97d3c8",
+      "scenario": "capability_lifecycle"
+    },
+    {
+      "event_id": "capability_lifecycle-evt-0014",
+      "match": true,
+      "python_hash": "1426f06a62be09d5f55c4ac1477a332ed0cb7cbfdf35501f15805c50d5f547fc",
+      "rust_hash": "1426f06a62be09d5f55c4ac1477a332ed0cb7cbfdf35501f15805c50d5f547fc",
+      "scenario": "capability_lifecycle"
+    },
+    {
+      "event_id": "capability_lifecycle-evt-0015",
+      "match": true,
+      "python_hash": "4ac448de7b5679cbbcb05ca5658afa3729609e54db1b18bb704efbf1f2d2f639",
+      "rust_hash": "4ac448de7b5679cbbcb05ca5658afa3729609e54db1b18bb704efbf1f2d2f639",
+      "scenario": "capability_lifecycle"
+    },
+    {
+      "event_id": "capability_lifecycle-evt-0016",
+      "match": true,
+      "python_hash": "4ddd6e178ec34c27203e4287bf21cf3ccde3b0a038bcc527daa6d43192b83124",
+      "rust_hash": "4ddd6e178ec34c27203e4287bf21cf3ccde3b0a038bcc527daa6d43192b83124",
+      "scenario": "capability_lifecycle"
+    },
+    {
+      "event_id": "capability_lifecycle-evt-0017",
+      "match": true,
+      "python_hash": "429238e485ccf74a96a2bec8354d84739467577a3d201d04431f314b36a97237",
+      "rust_hash": "429238e485ccf74a96a2bec8354d84739467577a3d201d04431f314b36a97237",
+      "scenario": "capability_lifecycle"
+    },
+    {
+      "event_id": "capability_lifecycle-evt-0018",
+      "match": true,
+      "python_hash": "7887ce4280bf0649100ccbe387d7f2c5797390c9274d7df2b93ba1ec18484fe7",
+      "rust_hash": "7887ce4280bf0649100ccbe387d7f2c5797390c9274d7df2b93ba1ec18484fe7",
+      "scenario": "capability_lifecycle"
+    },
+    {
+      "event_id": "capability_lifecycle-evt-0019",
+      "match": true,
+      "python_hash": "2ebf9225f43104f52d4e06083d60b84397c64cc70e99e53f0003da5f310b0a77",
+      "rust_hash": "2ebf9225f43104f52d4e06083d60b84397c64cc70e99e53f0003da5f310b0a77",
+      "scenario": "capability_lifecycle"
+    },
+    {
+      "event_id": "capability_lifecycle-evt-0020",
+      "match": true,
+      "python_hash": "d5dbc91594bc36bf364d66e97772b6704a3fb6867e4b909cbf0417fd47dbfcda",
+      "rust_hash": "d5dbc91594bc36bf364d66e97772b6704a3fb6867e4b909cbf0417fd47dbfcda",
+      "scenario": "capability_lifecycle"
+    },
+    {
+      "event_id": "capability_lifecycle-evt-0021",
+      "match": true,
+      "python_hash": "d1e5853f072167b0c95411ed1ccdbe9dc7b2d154ddb751ee6947d9a2ff88bfed",
+      "rust_hash": "d1e5853f072167b0c95411ed1ccdbe9dc7b2d154ddb751ee6947d9a2ff88bfed",
+      "scenario": "capability_lifecycle"
+    },
+    {
+      "event_id": "execution_attestation-evt-0001",
+      "match": true,
+      "python_hash": "110bd903ceb6d6fa01f39181d418cdebb2a6736b3fcbc392fd4c0d2476ae5041",
+      "rust_hash": "110bd903ceb6d6fa01f39181d418cdebb2a6736b3fcbc392fd4c0d2476ae5041",
+      "scenario": "execution_attestation"
+    },
+    {
+      "event_id": "execution_attestation-evt-0002",
+      "match": true,
+      "python_hash": "cbec2ca11b95567b8d89ab813e80d033e7c36bdd1b8ea3ffcbd3cf2e3cb78934",
+      "rust_hash": "cbec2ca11b95567b8d89ab813e80d033e7c36bdd1b8ea3ffcbd3cf2e3cb78934",
+      "scenario": "execution_attestation"
+    },
+    {
+      "event_id": "execution_attestation-evt-0003",
+      "match": true,
+      "python_hash": "4ef73d32a3e5162a5094f519cbeee2de92990286a8285c884d1a576f6e444a08",
+      "rust_hash": "4ef73d32a3e5162a5094f519cbeee2de92990286a8285c884d1a576f6e444a08",
+      "scenario": "execution_attestation"
+    },
+    {
+      "event_id": "execution_attestation-evt-0004",
+      "match": true,
+      "python_hash": "f34657415927f50ef86761927d1ee8b3dede349d9c3314101ce91cd00d46e40a",
+      "rust_hash": "f34657415927f50ef86761927d1ee8b3dede349d9c3314101ce91cd00d46e40a",
+      "scenario": "execution_attestation"
+    },
+    {
+      "event_id": "execution_attestation-evt-0005",
+      "match": true,
+      "python_hash": "b6a5ef04c18871fcd237c10dfca1c840c6fb9dc296928e54766857cfe4b5ac2d",
+      "rust_hash": "b6a5ef04c18871fcd237c10dfca1c840c6fb9dc296928e54766857cfe4b5ac2d",
+      "scenario": "execution_attestation"
+    },
+    {
+      "event_id": "execution_attestation-evt-0006",
+      "match": true,
+      "python_hash": "0adde488815d37421906097929876065154eee52f1c9523fec69453adcd45c04",
+      "rust_hash": "0adde488815d37421906097929876065154eee52f1c9523fec69453adcd45c04",
+      "scenario": "execution_attestation"
+    },
+    {
+      "event_id": "execution_attestation-evt-0007",
+      "match": true,
+      "python_hash": "da1f301321265ae270085ac2cf2307aca240354c65095ea5782be90b8ce92f65",
+      "rust_hash": "da1f301321265ae270085ac2cf2307aca240354c65095ea5782be90b8ce92f65",
+      "scenario": "execution_attestation"
+    },
+    {
+      "event_id": "execution_attestation-evt-0008",
+      "match": true,
+      "python_hash": "5976fb8f95dcf9495800eb6797d15bf110a6c29c80ecf4703ee48e670678cd9b",
+      "rust_hash": "5976fb8f95dcf9495800eb6797d15bf110a6c29c80ecf4703ee48e670678cd9b",
+      "scenario": "execution_attestation"
+    },
+    {
+      "event_id": "execution_attestation-evt-0009",
+      "match": true,
+      "python_hash": "72291f05ca541b130ac79c467e1cfcdff50de85e4ca67d0f50154c25961e3ece",
+      "rust_hash": "72291f05ca541b130ac79c467e1cfcdff50de85e4ca67d0f50154c25961e3ece",
+      "scenario": "execution_attestation"
+    },
+    {
+      "event_id": "execution_attestation-evt-0010",
+      "match": true,
+      "python_hash": "ba6a702f66ee3b48d534958b9a1f55f556686cc39cae1b72826157c0a30d5818",
+      "rust_hash": "ba6a702f66ee3b48d534958b9a1f55f556686cc39cae1b72826157c0a30d5818",
+      "scenario": "execution_attestation"
+    },
+    {
+      "event_id": "execution_attestation-evt-0011",
+      "match": true,
+      "python_hash": "ae0245acc5306017eb0b36d4ef149f2ff22a8dea497f1183e656c30a60fec339",
+      "rust_hash": "ae0245acc5306017eb0b36d4ef149f2ff22a8dea497f1183e656c30a60fec339",
+      "scenario": "execution_attestation"
+    },
+    {
+      "event_id": "execution_attestation-evt-0012",
+      "match": true,
+      "python_hash": "a68bfa413c07846b51d430621d391c28d1a00b48c2c19faec3e8f61434b248e0",
+      "rust_hash": "a68bfa413c07846b51d430621d391c28d1a00b48c2c19faec3e8f61434b248e0",
+      "scenario": "execution_attestation"
+    },
+    {
+      "event_id": "execution_attestation-evt-0013",
+      "match": true,
+      "python_hash": "ad24782c7aa60944756d1e40bb79a04d286b41d518c6fa90768db5c7342c4e14",
+      "rust_hash": "ad24782c7aa60944756d1e40bb79a04d286b41d518c6fa90768db5c7342c4e14",
+      "scenario": "execution_attestation"
+    },
+    {
+      "event_id": "execution_attestation-evt-0014",
+      "match": true,
+      "python_hash": "f7220b2a3da5d10f2259ba077220620f8346fbccc075ccc3b606bd073c787dc8",
+      "rust_hash": "f7220b2a3da5d10f2259ba077220620f8346fbccc075ccc3b606bd073c787dc8",
+      "scenario": "execution_attestation"
+    },
+    {
+      "event_id": "execution_attestation-evt-0015",
+      "match": true,
+      "python_hash": "b4f5f26faa4a99debc163a4210a11878ce7663ca55ea9463b236b3c8bb14aeed",
+      "rust_hash": "b4f5f26faa4a99debc163a4210a11878ce7663ca55ea9463b236b3c8bb14aeed",
+      "scenario": "execution_attestation"
+    },
+    {
+      "event_id": "execution_attestation-evt-0016",
+      "match": true,
+      "python_hash": "29c5a615964712b5f09291af986803e3f0e4fd9c46431ee5b9ace1ec93806803",
+      "rust_hash": "29c5a615964712b5f09291af986803e3f0e4fd9c46431ee5b9ace1ec93806803",
+      "scenario": "execution_attestation"
+    },
+    {
+      "event_id": "execution_attestation-evt-0017",
+      "match": true,
+      "python_hash": "1175740ec948ac9b8dbf8db1076feb0a6947c4ce98e0ee5b385b6cc32ea1e86f",
+      "rust_hash": "1175740ec948ac9b8dbf8db1076feb0a6947c4ce98e0ee5b385b6cc32ea1e86f",
+      "scenario": "execution_attestation"
+    },
+    {
+      "event_id": "execution_attestation-evt-0018",
+      "match": true,
+      "python_hash": "76c1ff0bcf091066b22100c376a998178692deba0d054557139baa1d6d93e457",
+      "rust_hash": "76c1ff0bcf091066b22100c376a998178692deba0d054557139baa1d6d93e457",
+      "scenario": "execution_attestation"
+    }
+  ],
+  "lifecycle": [
+    {
+      "match": true,
+      "op": "create",
+      "python_allowed": true,
+      "python_gate": "allowed",
+      "rust_allowed": true,
+      "rust_code": "",
+      "rust_detail": "",
+      "rust_gate": "allowed",
+      "scenario": "happy_path",
+      "step": 0
+    },
+    {
+      "match": true,
+      "op": "claim",
+      "python_allowed": true,
+      "python_gate": "allowed",
+      "rust_allowed": true,
+      "rust_code": "",
+      "rust_detail": "",
+      "rust_gate": "allowed",
+      "scenario": "happy_path",
+      "step": 1
+    },
+    {
+      "match": true,
+      "op": "submit",
+      "python_allowed": true,
+      "python_gate": "allowed",
+      "rust_allowed": true,
+      "rust_code": "",
+      "rust_detail": "",
+      "rust_gate": "allowed",
+      "scenario": "happy_path",
+      "step": 2
+    },
+    {
+      "match": true,
+      "op": "validate",
+      "python_allowed": true,
+      "python_gate": "allowed",
+      "rust_allowed": true,
+      "rust_code": "",
+      "rust_detail": "",
+      "rust_gate": "allowed",
+      "scenario": "happy_path",
+      "step": 3
+    },
+    {
+      "match": true,
+      "op": "close",
+      "python_allowed": true,
+      "python_gate": "allowed",
+      "rust_allowed": true,
+      "rust_code": "",
+      "rust_detail": "",
+      "rust_gate": "allowed",
+      "scenario": "happy_path",
+      "step": 4
+    },
+    {
+      "match": true,
+      "op": "create",
+      "python_allowed": true,
+      "python_gate": "allowed",
+      "rust_allowed": true,
+      "rust_code": "",
+      "rust_detail": "",
+      "rust_gate": "allowed",
+      "scenario": "rework_accept",
+      "step": 0
+    },
+    {
+      "match": true,
+      "op": "claim",
+      "python_allowed": true,
+      "python_gate": "allowed",
+      "rust_allowed": true,
+      "rust_code": "",
+      "rust_detail": "",
+      "rust_gate": "allowed",
+      "scenario": "rework_accept",
+      "step": 1
+    },
+    {
+      "match": true,
+      "op": "submit",
+      "python_allowed": true,
+      "python_gate": "allowed",
+      "rust_allowed": true,
+      "rust_code": "",
+      "rust_detail": "",
+      "rust_gate": "allowed",
+      "scenario": "rework_accept",
+      "step": 2
+    },
+    {
+      "match": true,
+      "op": "validate",
+      "python_allowed": true,
+      "python_gate": "allowed",
+      "rust_allowed": true,
+      "rust_code": "",
+      "rust_detail": "",
+      "rust_gate": "allowed",
+      "scenario": "rework_accept",
+      "step": 3
+    },
+    {
+      "match": true,
+      "op": "claim",
+      "python_allowed": true,
+      "python_gate": "allowed",
+      "rust_allowed": true,
+      "rust_code": "",
+      "rust_detail": "",
+      "rust_gate": "allowed",
+      "scenario": "rework_accept",
+      "step": 4
+    },
+    {
+      "match": true,
+      "op": "submit",
+      "python_allowed": true,
+      "python_gate": "allowed",
+      "rust_allowed": true,
+      "rust_code": "",
+      "rust_detail": "",
+      "rust_gate": "allowed",
+      "scenario": "rework_accept",
+      "step": 5
+    },
+    {
+      "match": true,
+      "op": "validate",
+      "python_allowed": true,
+      "python_gate": "allowed",
+      "rust_allowed": true,
+      "rust_code": "",
+      "rust_detail": "",
+      "rust_gate": "allowed",
+      "scenario": "rework_accept",
+      "step": 6
+    },
+    {
+      "match": true,
+      "op": "close",
+      "python_allowed": true,
+      "python_gate": "allowed",
+      "rust_allowed": true,
+      "rust_code": "",
+      "rust_detail": "",
+      "rust_gate": "allowed",
+      "scenario": "rework_accept",
+      "step": 7
+    },
+    {
+      "match": true,
+      "op": "create",
+      "python_allowed": true,
+      "python_gate": "allowed",
+      "rust_allowed": true,
+      "rust_code": "",
+      "rust_detail": "",
+      "rust_gate": "allowed",
+      "scenario": "circuit_breaker_threshold",
+      "step": 0
+    },
+    {
+      "match": true,
+      "op": "claim",
+      "python_allowed": true,
+      "python_gate": "allowed",
+      "rust_allowed": true,
+      "rust_code": "",
+      "rust_detail": "",
+      "rust_gate": "allowed",
+      "scenario": "circuit_breaker_threshold",
+      "step": 1
+    },
+    {
+      "match": true,
+      "op": "submit",
+      "python_allowed": true,
+      "python_gate": "allowed",
+      "rust_allowed": true,
+      "rust_code": "",
+      "rust_detail": "",
+      "rust_gate": "allowed",
+      "scenario": "circuit_breaker_threshold",
+      "step": 2
+    },
+    {
+      "match": true,
+      "op": "validate",
+      "python_allowed": true,
+      "python_gate": "allowed",
+      "rust_allowed": true,
+      "rust_code": "",
+      "rust_detail": "",
+      "rust_gate": "allowed",
+      "scenario": "circuit_breaker_threshold",
+      "step": 3
+    },
+    {
+      "match": true,
+      "op": "claim",
+      "python_allowed": true,
+      "python_gate": "allowed",
+      "rust_allowed": true,
+      "rust_code": "",
+      "rust_detail": "",
+      "rust_gate": "allowed",
+      "scenario": "circuit_breaker_threshold",
+      "step": 4
+    },
+    {
+      "match": true,
+      "op": "submit",
+      "python_allowed": true,
+      "python_gate": "allowed",
+      "rust_allowed": true,
+      "rust_code": "",
+      "rust_detail": "",
+      "rust_gate": "allowed",
+      "scenario": "circuit_breaker_threshold",
+      "step": 5
+    },
+    {
+      "match": true,
+      "op": "validate",
+      "python_allowed": false,
+      "python_gate": "circuit_breaker",
+      "rust_allowed": false,
+      "rust_code": "ReworkThreshold",
+      "rust_detail": "rework loop 2 would reach threshold 2: reject refused, escalate via close",
+      "rust_gate": "circuit_breaker",
+      "scenario": "circuit_breaker_threshold",
+      "step": 6
+    },
+    {
+      "match": true,
+      "op": "close",
+      "python_allowed": true,
+      "python_gate": "allowed",
+      "rust_allowed": true,
+      "rust_code": "",
+      "rust_detail": "",
+      "rust_gate": "allowed",
+      "scenario": "circuit_breaker_threshold",
+      "step": 7
+    },
+    {
+      "match": true,
+      "op": "create",
+      "python_allowed": true,
+      "python_gate": "allowed",
+      "rust_allowed": true,
+      "rust_code": "",
+      "rust_detail": "",
+      "rust_gate": "allowed",
+      "scenario": "invalid_transition",
+      "step": 0
+    },
+    {
+      "match": true,
+      "op": "validate",
+      "python_allowed": false,
+      "python_gate": "state_machine",
+      "rust_allowed": false,
+      "rust_code": "InvalidTransition",
+      "rust_detail": "open -> validated",
+      "rust_gate": "state_machine",
+      "scenario": "invalid_transition",
+      "step": 1
+    },
+    {
+      "match": true,
+      "op": "close",
+      "python_allowed": true,
+      "python_gate": "allowed",
+      "rust_allowed": true,
+      "rust_code": "",
+      "rust_detail": "",
+      "rust_gate": "allowed",
+      "scenario": "invalid_transition",
+      "step": 2
+    },
+    {
+      "match": true,
+      "op": "create",
+      "python_allowed": true,
+      "python_gate": "allowed",
+      "rust_allowed": true,
+      "rust_code": "",
+      "rust_detail": "",
+      "rust_gate": "allowed",
+      "scenario": "structure_missing_field",
+      "step": 0
+    },
+    {
+      "match": true,
+      "op": "claim",
+      "python_allowed": true,
+      "python_gate": "allowed",
+      "rust_allowed": true,
+      "rust_code": "",
+      "rust_detail": "",
+      "rust_gate": "allowed",
+      "scenario": "structure_missing_field",
+      "step": 1
+    },
+    {
+      "match": true,
+      "op": "submit",
+      "python_allowed": false,
+      "python_gate": "structure",
+      "rust_allowed": false,
+      "rust_code": "InvalidStructure",
+      "rust_detail": "missing payload fields: [\"result_ref\"]",
+      "rust_gate": "structure",
+      "scenario": "structure_missing_field",
+      "step": 2
+    },
+    {
+      "match": true,
+      "op": "close",
+      "python_allowed": true,
+      "python_gate": "allowed",
+      "rust_allowed": true,
+      "rust_code": "",
+      "rust_detail": "",
+      "rust_gate": "allowed",
+      "scenario": "structure_missing_field",
+      "step": 3
+    },
+    {
+      "match": true,
+      "op": "create",
+      "python_allowed": true,
+      "python_gate": "allowed",
+      "rust_allowed": true,
+      "rust_code": "",
+      "rust_detail": "",
+      "rust_gate": "allowed",
+      "scenario": "identity_non_holder_submit",
+      "step": 0
+    },
+    {
+      "match": true,
+      "op": "claim",
+      "python_allowed": true,
+      "python_gate": "allowed",
+      "rust_allowed": true,
+      "rust_code": "",
+      "rust_detail": "",
+      "rust_gate": "allowed",
+      "scenario": "identity_non_holder_submit",
+      "step": 1
+    },
+    {
+      "match": true,
+      "op": "submit",
+      "python_allowed": false,
+      "python_gate": "identity",
+      "rust_allowed": false,
+      "rust_code": "IdentityMismatch",
+      "rust_detail": "submit by non-holder: bound to worker",
+      "rust_gate": "identity",
+      "scenario": "identity_non_holder_submit",
+      "step": 2
+    },
+    {
+      "match": true,
+      "op": "close",
+      "python_allowed": true,
+      "python_gate": "allowed",
+      "rust_allowed": true,
+      "rust_code": "",
+      "rust_detail": "",
+      "rust_gate": "allowed",
+      "scenario": "identity_non_holder_submit",
+      "step": 3
+    },
+    {
+      "match": true,
+      "op": "create",
+      "python_allowed": true,
+      "python_gate": "allowed",
+      "rust_allowed": true,
+      "rust_code": "",
+      "rust_detail": "",
+      "rust_gate": "allowed",
+      "scenario": "validator_is_submitter",
+      "step": 0
+    },
+    {
+      "match": true,
+      "op": "claim",
+      "python_allowed": true,
+      "python_gate": "allowed",
+      "rust_allowed": true,
+      "rust_code": "",
+      "rust_detail": "",
+      "rust_gate": "allowed",
+      "scenario": "validator_is_submitter",
+      "step": 1
+    },
+    {
+      "match": true,
+      "op": "submit",
+      "python_allowed": true,
+      "python_gate": "allowed",
+      "rust_allowed": true,
+      "rust_code": "",
+      "rust_detail": "",
+      "rust_gate": "allowed",
+      "scenario": "validator_is_submitter",
+      "step": 2
+    },
+    {
+      "match": true,
+      "op": "validate",
+      "python_allowed": false,
+      "python_gate": "identity",
+      "rust_allowed": false,
+      "rust_code": "IdentityMismatch",
+      "rust_detail": "validator must not be the submitting agent (B3 analog)",
+      "rust_gate": "identity",
+      "scenario": "validator_is_submitter",
+      "step": 3
+    },
+    {
+      "match": true,
+      "op": "close",
+      "python_allowed": true,
+      "python_gate": "allowed",
+      "rust_allowed": true,
+      "rust_code": "",
+      "rust_detail": "",
+      "rust_gate": "allowed",
+      "scenario": "validator_is_submitter",
+      "step": 4
+    }
+  ],
+  "source": "FIDES Python oracle vs agentrsi_py Rust kernel (KernelSession commit)",
+  "summary": {
+    "decision_divergences": 0,
+    "decisions": 5,
+    "events": 116,
+    "hash_divergences": 0,
+    "lifecycle_divergences": 0,
+    "lifecycle_scenarios": 7,
+    "lifecycle_steps": 37,
+    "zero_divergence": true
+  }
+}

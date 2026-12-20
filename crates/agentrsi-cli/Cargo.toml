@@ -1,0 +1,21 @@
+[package]
+name = "agentrsi-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "agentrsi"
+path = "src/main.rs"
+
+[dependencies]
+agentrsi-types = { workspace = true }
+agentrsi-audit = { workspace = true }
+agentrsi-store = { workspace = true }
+agentrsi-codec = { workspace = true }
+serde_json = { workspace = true }
+serde = { workspace = true }
+
+agentrsi-evolution = { workspace = true }
+agentrsi-crypto = { workspace = true }

@@ -1,0 +1,22 @@
+[package]
+name = "agentrsi-py"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "agentrsi_py"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+agentrsi-types = { workspace = true }
+agentrsi-codec = { workspace = true }
+agentrsi-crypto = { workspace = true }
+agentrsi-engine = { workspace = true }
+agentrsi-governance = { workspace = true }
+agentrsi-audit = { workspace = true }
+agentrsi-store = { workspace = true }
+agentrsi-runtime = { workspace = true }
+serde_json = { workspace = true }
+pyo3 = { version = "0.22", features = ["extension-module", "abi3-py38"] }

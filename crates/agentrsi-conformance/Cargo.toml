@@ -1,0 +1,18 @@
+[package]
+name = "agentrsi-conformance"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+agentrsi-types = { workspace = true }
+agentrsi-codec = { workspace = true }
+agentrsi-crypto = { workspace = true }
+agentrsi-engine = { workspace = true }
+agentrsi-governance = { workspace = true }
+agentrsi-evolution = { workspace = true }
+agentrsi-store = { workspace = true }
+agentrsi-runtime = { workspace = true }
+serde_json = { workspace = true }

@@ -1,0 +1,51 @@
+[workspace]
+resolver = "2"
+# SQLite store needs a C compiler for rusqlite/bundled; built separately in CI.
+exclude = ["crates/agentrsi-store-sqlite"]
+members = [
+    "crates/agentrsi-types",
+    "crates/agentrsi-codec",
+    "crates/agentrsi-crypto",
+    "crates/agentrsi-engine",
+    "crates/agentrsi-governance",
+    "crates/agentrsi-evolution",
+    "crates/agentrsi-attestation",
+    "crates/agentrsi-store",
+    "crates/agentrsi-runtime",
+    "crates/agentrsi-projections",
+    "crates/agentrsi-audit",
+    "crates/agentrsi-cli",
+    "crates/agentrsi-py",
+    "crates/agentrsi-conformance",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.78"
+repository = "https://github.com/sunnyang1/agentRSI"
+
+[workspace.dependencies]
+agentrsi-types = { path = "crates/agentrsi-types" }
+agentrsi-codec = { path = "crates/agentrsi-codec" }
+agentrsi-crypto = { path = "crates/agentrsi-crypto" }
+agentrsi-engine = { path = "crates/agentrsi-engine" }
+agentrsi-governance = { path = "crates/agentrsi-governance" }
+agentrsi-evolution = { path = "crates/agentrsi-evolution" }
+agentrsi-attestation = { path = "crates/agentrsi-attestation" }
+agentrsi-store = { path = "crates/agentrsi-store" }
+agentrsi-runtime = { path = "crates/agentrsi-runtime" }
+agentrsi-projections = { path = "crates/agentrsi-projections" }
+agentrsi-audit = { path = "crates/agentrsi-audit" }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+sha2 = "0.10"
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+hex = "0.4"
+rand = "0.8"
+
+[profile.release]
+overflow-checks = true

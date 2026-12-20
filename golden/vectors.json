@@ -1,0 +1,46 @@
+{
+  "_source": "FIDES/adl_lite Python implementation, exported 2026-12-19",
+  "legacy_event_hash": {
+    "event_id": "evt-0001",
+    "concept_id": "task:task-01",
+    "event_type": "task_create",
+    "actor": "planner",
+    "timestamp": "2026-01-01T00:00:00+00:00",
+    "payload": {
+      "objective": "demo",
+      "required_capabilities": ["related-to"],
+      "priority": 0
+    },
+    "previous_event_id": null,
+    "prev_hash": "",
+    "expected_hash": "8342c6a79a50bacaa8444866b9b1f56b684363735dbe69f8daa53ce8f6d26a1a"
+  },
+  "rework_chain": {
+    "event_hashes": [
+      "d8b790fd1ad824ce64c0a296423e3fd644b15d43c8288499dfba74184b4ba471",
+      "c9d8ae6a36bcda24d07ba45b27c16daf4a12cdceb00e39105521c5fd48f2acfb",
+      "33d34182a3bec75c14b572ab17d3e692b4e205685a79ca892918db1a267c50ad",
+      "ae953541a5e8655a30fac37e3e6946c6899513c581d3ab1b38a276590e21f4fc",
+      "0ef2e8902194e1ca3d84788159ee45b27493c1d1a8a73c8e34be51231df619cb"
+    ],
+    "previous_hashes": [
+      "",
+      "d8b790fd1ad824ce64c0a296423e3fd644b15d43c8288499dfba74184b4ba471",
+      "c9d8ae6a36bcda24d07ba45b27c16daf4a12cdceb00e39105521c5fd48f2acfb",
+      "33d34182a3bec75c14b572ab17d3e692b4e205685a79ca892918db1a267c50ad",
+      "ae953541a5e8655a30fac37e3e6946c6899513c581d3ab1b38a276590e21f4fc"
+    ],
+    "expected_rework_loops": 1,
+    "merkle_root": "e31dd30a3d79ae9b799018da2f0b1059858679caf045e2f294071e4d7656fade",
+    "merkle_proof_leaf_1": {
+      "leaf_index": 1,
+      "leaf_hash": "c9d8ae6a36bcda24d07ba45b27c16daf4a12cdceb00e39105521c5fd48f2acfb",
+      "siblings": [
+        ["d8b790fd1ad824ce64c0a296423e3fd644b15d43c8288499dfba74184b4ba471", "left"],
+        ["38f378a383b588f39d85c7bf62e3337eb17ff2649f9f33d88ad8db763532516c", "right"],
+        ["56e38543407e47003e02f884561c10ae36b6abeb1d65346b555adbd484725103", "right"]
+      ],
+      "root": "e31dd30a3d79ae9b799018da2f0b1059858679caf045e2f294071e4d7656fade"
+    }
+  }
+}

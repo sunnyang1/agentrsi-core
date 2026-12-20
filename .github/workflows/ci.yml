@@ -1,0 +1,119 @@
+name: agentrsi-core CI
+
+on:
+  push:
+    paths: ["agentrsi-core/**", "FIDES/tests/test_rust_kernel_binding.py", "FIDES/tests/test_kernel_authority_cutover.py", ".github/workflows/ci.yml"]
+  pull_request:
+    paths: ["agentrsi-core/**", "FIDES/tests/test_rust_kernel_binding.py", "FIDES/tests/test_kernel_authority_cutover.py", ".github/workflows/ci.yml"]
+
+defaults:
+  run:
+    working-directory: agentrsi-core
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: agentrsi-core
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install FIDES + pytest
+        run: python -m pip install -e FIDES pytest
+        working-directory: .
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Test (all crates)
+        run: cargo test --workspace --all-targets
+      - name: Golden vectors and corpus
+        run: cargo test -p agentrsi-conformance
+      - name: PyO3 binding build (exports fixtures)
+        run: cargo build -p agentrsi-py
+      - name: PyO3 wheel build and import
+        shell: bash
+        run: |
+          python -m pip install maturin
+          python -m maturin build --manifest-path crates/agentrsi-py/Cargo.toml -o target/wheels
+          WHEEL=$(ls target/wheels/agentrsi_py-*.whl | head -1)
+          python -m pip install --no-index --no-deps "$WHEEL"
+          python -c "import agentrsi_py as k; assert hasattr(k, 'KernelSession'); print('wheel import', k.__version__, k.__file__)"
+      - name: PyO3 import + existing pytest through binding
+        shell: bash
+        run: |
+          PYMOD=$(cd agentrsi-core && python golden/binding_path.py)
+          PYTHONPATH="$PYMOD" python -m pytest -q \
+            FIDES/tests/test_rust_kernel_binding.py \
+            FIDES/tests/test_kernel_authority_cutover.py \
+            FIDES/tests/test_maat_governance.py \
+            FIDES/tests/test_agents_task.py \
+            FIDES/tests/test_canonicalization.py \
+            FIDES/tests/test_merkle.py \
+            FIDES/tests/test_crdt_proofs.py
+        working-directory: .
+      - name: Shadow report (zero divergence gate)
+        shell: bash
+        run: |
+          PYMOD=$(python golden/binding_path.py)
+          PYTHONPATH="$PYMOD" python golden/shadow_report.py
+      - name: Regenerate KernelSession evidence (journal + V2 stream)
+        shell: bash
+        run: |
+          PYMOD=$(python golden/binding_path.py)
+          PYTHONPATH="$PYMOD" python golden/generate_kernel_evidence.py
+      - name: Cross-platform canonical digest
+        shell: bash
+        run: |
+          PYMOD=$(python golden/binding_path.py)
+          ACTUAL=$(PYTHONPATH="$PYMOD" python golden/canonical_digest.py)
+          EXPECTED=$(cat golden/cross_platform_digest.txt)
+          echo "actual=$ACTUAL expected=$EXPECTED"
+          test "$ACTUAL" = "$EXPECTED"
+      - name: Audit runbook smoke (KernelSession evidence)
+        shell: bash
+        run: |
+          cargo build -p agentrsi-cli
+          BIN=target/debug/agentrsi
+          # LEGACY single-event fixture (no policy_ref)
+          "$BIN" audit verify --store evidence/v2_stream.jsonl
+          "$BIN" audit replay --stream task:t1 < evidence/v2_stream.jsonl
+          # Rust-authored multi-event stream: policy snapshot is required evidence
+          "$BIN" audit verify --store evidence/kernel_stream_v2.jsonl --policy evidence/kernel_policy.json
+          "$BIN" audit replay --stream task:runbook-v2 --policy evidence/kernel_policy.json < evidence/kernel_stream_v2.jsonl
+          "$BIN" audit diff --stream task:runbook-v2 --snapshot evidence/kernel_snapshot.json < evidence/kernel_stream_v2.jsonl
+          "$BIN" audit verify-checkpoint --checkpoint evidence/checkpoint.json
+          # Missing policy must be a non-zero missing_evidence result, never pass
+          if "$BIN" audit verify --store evidence/kernel_stream_v2.jsonl >/dev/null; then
+            echo "expected missing_evidence failure without policy" >&2
+            exit 1
+          fi
+      - name: SQLite store (needs C compiler)
+        run: cargo test --manifest-path crates/agentrsi-store-sqlite/Cargo.toml
+      - name: Release build
+        run: cargo build --release --workspace
+
+  corpus-reproducibility:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install FIDES deps
+        run: pip install -e FIDES
+        working-directory: .
+      - name: Regenerate corpus and assert no diff
+        run: |
+          python golden/generate_corpus.py
+          git diff --exit-code -- golden/corpus.jsonl golden/corpus_manifest.json
+        working-directory: agentrsi-core

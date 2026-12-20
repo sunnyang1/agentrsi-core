@@ -1,0 +1,71 @@
+{
+  "generator": "golden/generate_corpus.py",
+  "scenarios": [
+    {
+      "concept_id": "task:normal",
+      "event_count": 11,
+      "head_hash": "5cff7435092e06ed671c7b445522b7229dba77b7e43d4c3d3fe0ed34e74598bc",
+      "integrity_ok": true,
+      "merkle_root": "a6bf6988987e178b5d8f0d15f03c2548424cddd03a3ea73a2019e9205126aac2",
+      "name": "normal"
+    },
+    {
+      "concept_id": "task:orphan",
+      "event_count": 7,
+      "head_hash": "0c105a7b9781eae4be7b9add4bd3fcdf889454998c22b6765a9eb6f7758a2f16",
+      "integrity_ok": true,
+      "merkle_root": "4e47675c9b6e5b0146c7988ccabe62552643a838968a6df327486b2bf4ea5dc6",
+      "name": "orphan"
+    },
+    {
+      "concept_id": "task:rework",
+      "event_count": 17,
+      "head_hash": "9037ddfd8f4dccc65a24196dc2aa07f46d690ba128383fca615878e2964ae2bb",
+      "integrity_ok": true,
+      "merkle_root": "e328f308bea0ac28bb6939e2e12e4588a4d7b31f06538a6e83afc81356870e7c",
+      "name": "rework"
+    },
+    {
+      "concept_id": "task:contention",
+      "event_count": 14,
+      "head_hash": "bc58e2e6d0330b84635cb5fbf6b740e686c2abbeb5ea9f0bcb8e450fe26559df",
+      "integrity_ok": true,
+      "merkle_root": "b23842207c814cd3697ad0f2339873b7973636914247fa80de83eb2f6d7ebc7a",
+      "name": "resource_contention"
+    },
+    {
+      "concept_id": "task:rollback",
+      "event_count": 14,
+      "head_hash": "ed047c3b361387fb566e9b6811c1398801d2dabded98b36bef0e9ee3d6d116f9",
+      "integrity_ok": true,
+      "merkle_root": "5a6fc4b5f641ee6d604529297645d776e97a1fa3b3f9f9eeacbff1d2350c68ad",
+      "name": "rollback"
+    },
+    {
+      "concept_id": "task:multisig",
+      "event_count": 14,
+      "head_hash": "dca7cd2e65377ef858f4e391a82d464f8d6bd6b1591bf626bfca7902a1209e4b",
+      "integrity_ok": true,
+      "merkle_root": "a4d947dccd1e729a6d4eb8cca567325865ab83cd4a032c41b325eeee4f698dd8",
+      "name": "multisig"
+    },
+    {
+      "concept_id": "cap:lifecycle",
+      "event_count": 21,
+      "head_hash": "d1e5853f072167b0c95411ed1ccdbe9dc7b2d154ddb751ee6947d9a2ff88bfed",
+      "integrity_ok": true,
+      "merkle_root": "efbcc751e9550c96f41ee9f45b269844f244e07db5c8887dfaf1dc89d1b802f7",
+      "name": "capability_lifecycle"
+    },
+    {
+      "concept_id": "cap:exec",
+      "event_count": 18,
+      "head_hash": "76c1ff0bcf091066b22100c376a998178692deba0d054557139baa1d6d93e457",
+      "integrity_ok": true,
+      "merkle_root": "cb9a0f7b7211ac490e953380e5fa26eec0f12589eaca8fa150828f3230363e7a",
+      "name": "execution_attestation"
+    }
+  ],
+  "total_events": 116,
+  "version": 1
+}

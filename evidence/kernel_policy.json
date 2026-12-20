@@ -1,0 +1,28 @@
+{
+  "policy_ref": {
+    "content_hash": "706598635b13021529a93f4aa8515fa32c49ebdb5666e5f276141d15bdd7c07d",
+    "policy_id": "adl-task-governance",
+    "ruleset_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+    "version": 1
+  },
+  "rules": {
+    "anchor_id": "adl-task-governance",
+    "cascade_cancel": true,
+    "created_at": "2026-01-01T00:00:00Z",
+    "enforce_circuit_breaker": true,
+    "enforce_identity": true,
+    "enforce_lineage": true,
+    "required_payload_fields": {
+      "task_submit": [
+        "result_ref"
+      ],
+      "task_validate": [
+        "accepted"
+      ]
+    },
+    "rework_threshold": 20,
+    "shared_resources": [],
+    "validator_not_submitter": true,
+    "version": 1
+  }
+}

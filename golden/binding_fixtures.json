@@ -1,0 +1,118 @@
+{
+  "commands": [
+    {
+      "Create": {
+        "db_ref": null,
+        "input_ref": null,
+        "objective": "binding smoke test",
+        "parent_task_id": null,
+        "priority": 0,
+        "required_capabilities": [
+          "related-to"
+        ],
+        "scope": "public",
+        "tenant": null
+      }
+    },
+    {
+      "Claim": {
+        "agent_did": "did:key:zA",
+        "resource": null
+      }
+    }
+  ],
+  "context": {
+    "actor": "planner",
+    "causation_id": null,
+    "command_id": "cmd-1",
+    "correlation_id": "corr-1",
+    "expected_version": 0,
+    "policy_ref": {
+      "content_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "policy_id": "adl-task-governance",
+      "ruleset_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "version": 1
+    },
+    "request_hash": "0101010101010101010101010101010101010101010101010101010101010101",
+    "supplied_timestamp": "2026-01-01T00:00:00Z",
+    "tenant": "research"
+  },
+  "envelope": {
+    "content": {
+      "actor": "planner",
+      "causation_id": null,
+      "command_id": "cmd-1",
+      "correlation_id": "corr-1",
+      "event_id": "evt-1",
+      "event_type": "task.created",
+      "payload": {
+        "db_ref": null,
+        "input_ref": null,
+        "objective": "x",
+        "parent_task_id": null,
+        "priority": 0,
+        "required_capabilities": [],
+        "scope": "public",
+        "tenant": null,
+        "type": "task_created"
+      },
+      "policy_ref": null,
+      "previous_event_id": null,
+      "previous_hash": null,
+      "recorded_at": "2026-01-01T00:00:00Z",
+      "schema_version": 2,
+      "stream_id": "task:t1",
+      "stream_version": 1,
+      "tenant": "research"
+    },
+    "hash": "79f5359f1e8bafb3bfc51c0a50aa409d4bec2df3e99ab8184afe180a73aef76a",
+    "signatures": []
+  },
+  "policy": {
+    "policy_ref": {
+      "content_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "policy_id": "adl-task-governance",
+      "ruleset_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "version": 1
+    },
+    "rules": {
+      "anchor_id": "adl-task-governance",
+      "cascade_cancel": true,
+      "created_at": "1970-01-01T00:00:00Z",
+      "enforce_circuit_breaker": true,
+      "enforce_identity": true,
+      "enforce_lineage": true,
+      "required_payload_fields": {
+        "task_submit": [
+          "result_ref"
+        ],
+        "task_validate": [
+          "accepted"
+        ]
+      },
+      "rework_threshold": 20,
+      "shared_resources": [],
+      "validator_not_submitter": true,
+      "version": 1
+    }
+  },
+  "state": {
+    "closed": false,
+    "db_ref": null,
+    "head_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+    "holder": null,
+    "input_ref": null,
+    "objective": "",
+    "parent_task_id": null,
+    "priority": 0,
+    "required_capabilities": [],
+    "result_ref": null,
+    "rework_loops": 0,
+    "scope": "",
+    "status": "open",
+    "stream_id": "",
+    "tenant": null,
+    "validators": [],
+    "version": 0
+  }
+}

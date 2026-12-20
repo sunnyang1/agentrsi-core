@@ -1,0 +1,9 @@
+/target/
+/pip-build-tracker-*/
+/pip-install-*/
+/pip-unpack-*/
+/pip-ephem-wheel-cache-*/
+__pycache__/
+*.pyc
+*.pyd
+.pytest_cache/

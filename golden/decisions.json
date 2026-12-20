@@ -1,0 +1,61 @@
+[
+  {
+    "actor": "planner",
+    "allowed": true,
+    "current_status": "open",
+    "event_type": "task_create",
+    "gate": "all",
+    "name": "create_ok",
+    "payload": {
+      "objective": "x",
+      "priority": 0,
+      "required_capabilities": []
+    }
+  },
+  {
+    "actor": "did:key:zA",
+    "allowed": true,
+    "current_status": "assigned",
+    "event_type": "task_claim",
+    "gate": "all",
+    "name": "claim_ok",
+    "payload": {
+      "agent_did": "did:key:zA"
+    }
+  },
+  {
+    "actor": "did:key:zA",
+    "allowed": true,
+    "current_status": "in_progress",
+    "event_type": "task_submit",
+    "gate": "all",
+    "name": "submit_ok",
+    "payload": {
+      "confidence": 0.5,
+      "result_ref": "r1",
+      "summary": "s"
+    }
+  },
+  {
+    "actor": "did:key:zA",
+    "allowed": false,
+    "current_status": "closed",
+    "event_type": "task_claim",
+    "gate": "state_machine",
+    "name": "bad_transition_claim_on_closed",
+    "payload": {
+      "agent_did": "did:key:zA"
+    }
+  },
+  {
+    "actor": "did:key:zA",
+    "allowed": false,
+    "current_status": "in_progress",
+    "event_type": "task_submit",
+    "gate": "structure",
+    "name": "missing_structure_submit",
+    "payload": {
+      "summary": "s"
+    }
+  }
+]
