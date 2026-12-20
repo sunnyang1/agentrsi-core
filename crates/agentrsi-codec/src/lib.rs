@@ -16,6 +16,8 @@ pub const SIGNATURE_DOMAIN_V2: &[u8] = b"AgentRSI/event-signature/v2\0";
 pub const APPROVAL_DOMAIN_V2: &[u8] = b"AgentRSI/approval/v2\0";
 pub const CHECKPOINT_DOMAIN_V2: &[u8] = b"AgentRSI/checkpoint/v2\0";
 pub const SNAPSHOT_DOMAIN_V2: &[u8] = b"AgentRSI/snapshot/v2\0";
+pub const TRANSPARENCY_ENTRY_DOMAIN_V2: &[u8] = b"AgentRSI/transparency-entry/v2\0";
+pub const TRANSPARENCY_TREE_HEAD_DOMAIN_V2: &[u8] = b"AgentRSI/transparency-tree-head/v2\0";
 
 pub const LEGACY_CANON_VERSION: &str = "1.0";
 

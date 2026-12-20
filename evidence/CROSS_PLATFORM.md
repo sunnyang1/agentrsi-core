@@ -47,3 +47,11 @@ CI 矩阵 `ubuntu-latest` + `windows-latest` 运行同一套 `fmt`/`clippy`/work
 - 证据字节跨平台一致：`golden/generate_kernel_evidence.py` 显式 `newline="\n"`，`sign_runbook_snapshot` / `sign_runbook_checkpoint` 使用显式 `\n` 与 `serde_json::to_string_pretty`；`kernel_stream_v2.jsonl`、`kernel_policy.json`、`kernel_snapshot.json`、`kernel_keyring.json`、`checkpoint.json` 均为 LF，CI 在双平台重新生成后执行 `git diff --exit-code -- <evidence files>`，任一平台字节不同即失败。
 - CI（`.github/workflows/ci.yml`）已把 P1 套件（`p1_signed_evidence`、`p1_audit_coverage`、`p1_cli_signed_evidence`、SQLite `p1_fault_semantics`）、签名证据重生成与零 diff 校验、以及带 keyring 的 full verify/replay/diff 正例、无 keyring 与无 provenance 快照反例写入 ubuntu/windows 双平台。
 - 云端 CI 结果：core run `50609619473`（commit `1e11941`）attempt 1 因 FIDES checkout 竞态失败（旧 FIDES 契约版本 v2 对新 binding v3），FIDES `d87c7fc` 推送后 rerun attempt 2 三个任务（ubuntu、windows、corpus-reproducibility）全部 success；双平台均执行了 P1 套件与签名证据重生成零 diff 校验。FIDES `6a3ee42` 的 test-fast 四版本 / test-slow / benchmark / Compliance Ready 均 success；其 `lint` 任务仍为 15 个基线 mypy 类型错误（本轮未修复），如实记录不冒充全绿。
+
+## 7. P1.3 透明归档轮跨平台相关证据（2026-12-20）
+
+- Windows 本地全量复跑：Rust 工作区 **123 passed / 0 failed**（新增 `agentrsi-transparency` 单元测试 12、`p1_transparency_archive` 3、`p1_cli_transparency` 3；其余 105 为 P0/P1 既有套件，零回归）；SQLite crate **19 passed / 0 failed**；Python 8 文件 **98 passed / 7 skipped**；`golden/canonical_digest.py` 仍输出 `9608943e7eddb252928af123bdaf6cc8b2102ca7c78e42fb96e22e2838b6c2`；`golden/shadow_report.py` 零分歧。
+- 确定性输入：透明归档测试全部使用固定种子 Ed25519 密钥（演练见证 `0x42*32`；conformance 见证 `0x29*32` / `0x2a*32`；CLI 见证 `0x3d*32` / `0x3e*32`）与固定检查点/流头；Merkle 哈希使用 SHA-256 + 显式字节序与长度前缀，不依赖 `HashMap` 顺序、时区或 locale；CLI 报告字段来自固定结构体序列化。
+- 证据字节跨平台一致：`build_runbook_archive` 使用 `serde_json::to_string_pretty` + 显式 `\n`，`evidence/transparency_archive.json` 为 LF；CI 在 ubuntu 与 windows 均重新生成并 `git diff --exit-code` 校验 `transparency_archive.json` 与既有签名证据文件。
+- CI（`.github/workflows/ci.yml`）已把 `p1_transparency_archive`、`p1_cli_transparency`、`agentrsi-transparency` 单元测试、透明归档证据重生成零 diff 校验、以及 `audit verify-archive` 正例（含 `--checkpoint`）与缺 keyring / 不足法定人数 / 篡改树头反例写入双平台步骤。
+- 云端 CI 结果：push 后由 GitHub Actions 实测并记录。

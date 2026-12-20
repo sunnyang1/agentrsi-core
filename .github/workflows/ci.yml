@@ -41,8 +41,9 @@ jobs:
       - name: P0/P1 adversarial suites (explicit)
         run: |
           cargo test -p agentrsi-conformance --test p0_command_receipt --test p0_governance_parity --test p0_audit_fail_closed --test p0_tenant_isolation
-          cargo test -p agentrsi-conformance --test p1_signed_evidence --test p1_audit_coverage
-          cargo test -p agentrsi-cli --test p0_cli_fail_closed --test p1_cli_signed_evidence
+          cargo test -p agentrsi-conformance --test p1_signed_evidence --test p1_audit_coverage --test p1_transparency_archive
+          cargo test -p agentrsi-cli --test p0_cli_fail_closed --test p1_cli_signed_evidence --test p1_cli_transparency
+          cargo test -p agentrsi-transparency
       - name: Golden vectors and corpus
         run: cargo test -p agentrsi-conformance
       - name: SQLite store (atomicity, crash rollback, concurrency, fault semantics; both platforms)
@@ -77,17 +78,19 @@ jobs:
         run: |
           PYMOD=$(python golden/binding_path.py)
           PYTHONPATH="$PYMOD" python golden/shadow_report.py
-      - name: Regenerate KernelSession evidence (signed V2 stream, snapshot provenance, checkpoint)
+      - name: Regenerate KernelSession evidence (signed V2 stream, snapshot provenance, checkpoint, transparency archive)
         shell: bash
         run: |
           PYMOD=$(python golden/binding_path.py)
           PYTHONPATH="$PYMOD" python golden/generate_kernel_evidence.py
           cargo run -p agentrsi-evolution --example sign_runbook_snapshot
           cargo run -p agentrsi-evolution --example sign_runbook_checkpoint
+          cargo run -p agentrsi-transparency --example build_runbook_archive
           git diff --exit-code -- \
             evidence/kernel_stream_v2.jsonl evidence/kernel_policy.json \
             evidence/kernel_snapshot.json evidence/kernel_keyring.json \
-            evidence/checkpoint.json evidence/checkpoint_keyring.json
+            evidence/checkpoint.json evidence/checkpoint_keyring.json \
+            evidence/transparency_archive.json
       - name: Cross-platform canonical digest
         shell: bash
         run: |
@@ -175,6 +178,35 @@ jobs:
             echo "expected missing_evidence without keyring" >&2
             exit 1
           fi
+          # Transparency archive: witness quorum, Merkle root and checkpoint inclusion
+          "$BIN" audit verify-archive --archive evidence/transparency_archive.json --keyring evidence/checkpoint_keyring.json --checkpoint evidence/checkpoint.json | tee archive_verify.json
+          grep -q '"status":"pass"' archive_verify.json
+          grep -q '"checkpoint_inclusion"' archive_verify.json
+          grep -q '"verified":true' archive_verify.json
+          if "$BIN" audit verify-archive --archive evidence/transparency_archive.json --checkpoint evidence/checkpoint.json > archive_missing.json; then
+            echo "expected missing_evidence without archive keyring" >&2
+            exit 1
+          fi
+          grep -q '"status":"missing_evidence"' archive_missing.json
+          if "$BIN" audit verify-archive --archive evidence/transparency_archive.json --keyring evidence/checkpoint_keyring.json --min-witnesses 2 > archive_quorum.json; then
+            echo "expected missing_evidence when witness quorum is not met" >&2
+            exit 1
+          fi
+          grep -q 'insufficient_entry_witnesses' archive_quorum.json
+          python -c "import json; a=json.load(open('evidence/transparency_archive.json')); a['tree_head']['root_hash']='11'*32; json.dump(a, open('tampered_archive.json', 'w'))"
+          if "$BIN" audit verify-archive --archive tampered_archive.json --keyring evidence/checkpoint_keyring.json > archive_tampered.json; then
+            echo "expected fail for tampered archive root" >&2
+            exit 1
+          fi
+          grep -q '"status":"fail"' archive_tampered.json
+          grep -q 'tree_head_root_mismatch' archive_tampered.json
+          # A checkpoint absent from the archive must not be reported as included
+          python -c "import json; c=json.load(open('evidence/checkpoint.json')); c['checkpoint_id']='other-checkpoint'; json.dump(c, open('other_checkpoint.json', 'w'))"
+          if "$BIN" audit verify-archive --archive evidence/transparency_archive.json --keyring evidence/checkpoint_keyring.json --checkpoint other_checkpoint.json > archive_not_found.json; then
+            echo "expected fail for checkpoint absent from archive" >&2
+            exit 1
+          fi
+          grep -q 'checkpoint_not_in_archive' archive_not_found.json
       - name: Release build
         run: cargo build --release --workspace
 

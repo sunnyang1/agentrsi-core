@@ -40,7 +40,18 @@ $BIN audit diff --stream task:runbook-v2 --snapshot evidence/kernel_snapshot.jso
 $BIN audit verify-checkpoint --checkpoint evidence/checkpoint.json \
   --keyring evidence/checkpoint_keyring.json
 
-# 1.5 Python 侧独立审计（同一份 JSONL；full 模式需传 keyring_path）
+# 1.5 验证外部透明度归档（ADR-013）：追加式检查点日志 + 见证签名树头；
+#     --checkpoint 证明某检查点被 Merkle 树包含；--prior-tree-head 证明只追加不回滚
+$BIN audit verify-archive --archive evidence/transparency_archive.json \
+  --keyring evidence/checkpoint_keyring.json \
+  --checkpoint evidence/checkpoint.json
+#     缺 keyring / 缺公钥 / 不足法定人数 -> missing_evidence（退出 1）
+$BIN audit verify-archive --archive evidence/transparency_archive.json --min-witnesses 2
+#     若持有旧的已签名树头文件（{"log_id","tree_size","root_hash","witness_signatures"}）：
+$BIN audit verify-archive --archive evidence/transparency_archive.json \
+  --keyring evidence/checkpoint_keyring.json --prior-tree-head <prior_tree_head.json>
+
+# 1.6 Python 侧独立审计（同一份 JSONL；full 模式需传 keyring_path）
 PYTHONPATH=/c/ars/pyimport FIDES/.venv/Scripts/python.exe -c \
   "import json, agentrsi_py as k; \
    print(k.verify_jsonl_binding('evidence/kernel_stream_v2.jsonl', \
@@ -63,10 +74,11 @@ PYTHONPATH=/c/ars/pyimport FIDES/.venv/Scripts/python.exe -c \
 - 策略快照与事件 `policy_ref` 不一致时返回 `fail`、`first_divergence.error_code=policy_ref_mismatch`；
 - 签名按 `(signer, key_version)` 查 keyring：坏签名 `fail`、缺公钥/需签未签 `missing_evidence`；旧密钥版本历史事件仍可按旧公钥验证；仅全部通过才 `pass`；
 - 检查点签名绑定 `CHECKPOINT_DOMAIN_V2 || checkpoint_id || 0x00 || digest`；无见证或 keyring 缺公钥 → `missing_evidence`，错签名/篡改摘要/篡改 `checkpoint_id` → `fail`；快照 provenance 使用独立域 `SNAPSHOT_DOMAIN_V2 || len(stream_id) || stream_id || stream_version || head_hash`，检查点/事件签名不能通过快照验签。
+- 透明度归档（`agentrsi.transparency-archive.v1`）：任一条目 `index` / `prev_entry_hash` / `entry_hash` / `checkpoint_digest` 不匹配、Merkle 根或树头大小不符、重复检查点、见证签名无效 → `fail` 并退出 1；缺 keyring/公钥、无见证签名或去重后的有效见证数不足 `--min-witnesses` → `missing_evidence`；未知 `schema` → `unsupported`；`--checkpoint` 不在归档中 → `checkpoint_not_in_archive`；`--prior-tree-head` 树头更大/同大小不同根/前缀根不匹配 → `tree_head_rollback` / `tree_head_equivocation` / `consistency_invalid`；树头见证签名域为 `TRANSPARENCY_TREE_HEAD_DOMAIN_V2`，条目哈希与 Merkle 叶/节点均使用独立域，检查点签名不能冒充树头签名。
 
 ## 2. 升级手册
 
-1. **门禁顺序不可跳过**：`fmt`（workspace + SQLite crate）→ `clippy -D warnings`（两边）→ `cargo test --workspace --all-targets`（含 `p0_command_receipt` / `p0_governance_parity` / `p0_audit_fail_closed` / `p0_tenant_isolation` / `p0_cli_fail_closed` / `p1_signed_evidence` / `p1_audit_coverage` / `p1_cli_signed_evidence`）→ SQLite crate 全量测试（含 `p0_store_contract` / `p0_atomicity` / `p0_tenant_isolation` / `p1_fault_semantics`）→ 当前 commit 新构建 binding 下的 Python 套件（含 `test_kernel_adversarial.py` 的跨租户、旧绑定拒绝、签名闭环、生产门禁与读取故障用例）→ shadow report → 证据与规范摘要。当前基线：Rust 105 passed、SQLite 19 passed、Python 98 passed / 7 skipped。
+1. **门禁顺序不可跳过**：`fmt`（workspace + SQLite crate）→ `clippy -D warnings`（两边）→ `cargo test --workspace --all-targets`（含 `p0_command_receipt` / `p0_governance_parity` / `p0_audit_fail_closed` / `p0_tenant_isolation` / `p0_cli_fail_closed` / `p1_signed_evidence` / `p1_audit_coverage` / `p1_transparency_archive` / `agentrsi-transparency` 单元测试 / `p1_cli_signed_evidence` / `p1_cli_transparency`）→ SQLite crate 全量测试（含 `p0_store_contract` / `p0_atomicity` / `p0_tenant_isolation` / `p1_fault_semantics`）→ 当前 commit 新构建 binding 下的 Python 套件（含 `test_kernel_adversarial.py` 的跨租户、旧绑定拒绝、签名闭环、生产门禁与读取故障用例）→ shadow report → 证据与规范摘要。当前基线：Rust 123 passed、SQLite 19 passed、Python 98 passed / 7 skipped。
 2. **Schema 变更**：新增 payload 变体必须同步 `FORMAL-MAPPING.md` 与对应测试；命令语义变更必须升 `schema_version`；SQLite store schema 变更必须升 `PRAGMA user_version` 并在 `create_schema` 中提供旧版本迁移路径（v1→v2：表按 `(tenant_id, stream_id)` 重建，保留原 `streams.tenant_id` 的事件与审计数据）。
 3. **版本记录**：`decision_hash` 与 `policy_ref` 随决策落盘；`AnchorSpec.version` 递增并写入 `anchor_chain`，禁止原地修改旧锚点。
 4. **发布**：`cargo build --release --workspace`；SQLite crate 单独 workspace 需在 CI 上 `cargo test --manifest-path crates/agentrsi-store-sqlite/Cargo.toml` 通过；PyO3 wheel 需 `maturin build` 并在 FIDES venv 离线安装验证。
@@ -76,9 +88,10 @@ PYTHONPATH=/c/ars/pyimport FIDES/.venv/Scripts/python.exe -c \
    PYTHONPATH=$(python golden/binding_path.py) FIDES/.venv/Scripts/python.exe golden/generate_kernel_evidence.py
    cargo run -p agentrsi-evolution --example sign_runbook_snapshot
    cargo run -p agentrsi-evolution --example sign_runbook_checkpoint
+   cargo run -p agentrsi-transparency --example build_runbook_archive
    PYTHONPATH=$(python golden/binding_path.py) FIDES/.venv/Scripts/python.exe golden/shadow_report.py
    ```
-   `generate_kernel_evidence.py` 产出带事件签名（`did:key:runbook-writer@1`）的 `kernel_stream_v2.jsonl`、策略与基础快照；`sign_runbook_snapshot` 为快照写入 provenance 并生成 `kernel_keyring.json`；`sign_runbook_checkpoint` 重签检查点。所有证据文件统一 LF，重生成后与提交内容逐字节一致（CI 以 `git diff --exit-code` 校验）。
+   `generate_kernel_evidence.py` 产出带事件签名（`did:key:runbook-writer@1`）的 `kernel_stream_v2.jsonl`、策略与基础快照；`sign_runbook_snapshot` 为快照写入 provenance 并生成 `kernel_keyring.json`；`sign_runbook_checkpoint` 重签检查点；`build_runbook_archive` 由检查点确定性生成透明归档 `transparency_archive.json`（条目链、Merkle 根与树头见证签名）。所有证据文件统一 LF，重生成后与提交内容逐字节一致（CI 以 `git diff --exit-code` 校验）。
 6. **切换**：影子报告 `zero_divergence:true` 后，设置 `ADLRSI_KERNEL_AUTHORITATIVE=1` 关闭 Python 权威写入；同时必须设置 `ADLRSI_KERNEL_DB=<sqlite path>`、`ADLRSI_KERNEL_KEYRING=<keyring json path>` 与 `ADLRSI_KERNEL_SIGNING_KEY=<signing key json path>`（或显式传 `db_path`/`keyring_path`/`signing_key_path`），缺任一文件、签名密钥未在 keyring 注册/公钥不一致、binding 加载失败或 `session.signing_enabled()` 为假即启动失败。权威提交只走 SQLite 单事务（事件/head/收据/决策证据/审计/Outbox/资源）；`ADLRSI_KERNEL_JOURNAL` 仅导出/迁移/离线审计格式，不能作为写存储。生产模式下 Python `verify_jsonl` 必须使用 full 模式，拒绝 `hash_only`。
 
 ## 3. 回滚手册
@@ -101,8 +114,11 @@ PYTHONPATH=/c/ars/pyimport FIDES/.venv/Scripts/python.exe -c \
 - `evidence/shadow_report.json`：5 个决策向量 + 116 条旧格式事件 + 7 个完整生命周期场景（37 步）零分叉
 - `evidence/kernel_stream_v2.jsonl` / `kernel_policy.json` / `kernel_snapshot.json` / `kernel_keyring.json`：Rust `KernelSession` 提交的 5 事件签名流（`did:key:runbook-writer@1`）、策略与带 provenance 签名的快照（`did:key:runbook-snapshot@1`）；完整重生成命令：`generate_kernel_evidence.py` → `cargo run -p agentrsi-evolution --example sign_runbook_snapshot`
 - `evidence/checkpoint.json` / `checkpoint_keyring.json`：固定测试见证密钥签名的透明检查点与版本化公钥环（显式演练用，不用于生产）
+- `evidence/transparency_archive.json`：追加式透明归档（ADR-013），由检查点确定性生成；条目链 + Merkle 根 `5ad84d3a…cf9e` + 树头见证签名，`audit verify-archive` 与 `--checkpoint` 包含性证明通过
 - `evidence/v2_stream.jsonl`：旧审计夹具（无签名，显式 `--mode hash_only`）
-- `evidence/FAILOVER_DRILL.md`：恢复演练记录（§6 为 P1 闭环复验）
+- `evidence/FAILOVER_DRILL.md`：恢复演练记录（§6 为 P1 闭环复验，§7 为 P1.3 透明归档）
 - `docs/THREAT_MODEL.md`：生产威胁模型评审（含残余风险）
+- `docs/ADR-013-TRANSPARENCY-ARCHIVE.md`：透明归档 schema、Merkle 证明算法、验证状态与残余风险
 - P0 边界验收回归：`crates/agentrsi-conformance/tests/p0_tenant_isolation.rs`（内存 3）、`crates/agentrsi-store-sqlite/tests/p0_tenant_isolation.rs`（SQLite 3，含 v1→v2 迁移）、`crates/agentrsi-cli/tests/p0_cli_fail_closed.rs`（7，含混合输入不出 pass 与 diff 真实校验）、FIDES `tests/test_kernel_adversarial.py`（跨租户隔离 + 旧绑定缺契约版本拒绝）
 - P1 回归：`crates/agentrsi-conformance/tests/p1_signed_evidence.rs`（4）、`p1_audit_coverage.rs`（2）、`crates/agentrsi-store-sqlite/tests/p1_fault_semantics.rs`（2）、`crates/agentrsi-cli/tests/p1_cli_signed_evidence.rs`（2）、FIDES `test_kernel_adversarial.py` 中签名闭环/生产签名门禁/SQLite 读取故障 3 个用例
+- P1.3 透明归档回归：`crates/agentrsi-transparency` 单元测试（12：Merkle 全尺寸穷举 + 归档验证/篡改/域分离/一致性与回滚）、`crates/agentrsi-conformance/tests/p1_transparency_archive.rs`（3）、`crates/agentrsi-cli/tests/p1_cli_transparency.rs`（3）

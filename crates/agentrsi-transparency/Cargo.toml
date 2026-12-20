@@ -1,0 +1,19 @@
+[package]
+name = "agentrsi-transparency"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+agentrsi-types = { workspace = true }
+agentrsi-codec = { workspace = true }
+agentrsi-crypto = { workspace = true }
+agentrsi-evolution = { workspace = true }
+agentrsi-audit = { workspace = true }
+ed25519-dalek = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]

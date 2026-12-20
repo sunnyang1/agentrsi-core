@@ -35,6 +35,7 @@ dependencies = [
  "agentrsi-crypto",
  "agentrsi-evolution",
  "agentrsi-store",
+ "agentrsi-transparency",
  "agentrsi-types",
  "ed25519-dalek",
  "serde",
@@ -64,6 +65,7 @@ dependencies = [
  "agentrsi-projections",
  "agentrsi-runtime",
  "agentrsi-store",
+ "agentrsi-transparency",
  "agentrsi-types",
  "ed25519-dalek",
  "serde_json",
@@ -182,6 +184,21 @@ dependencies = [
  "agentrsi-store",
  "agentrsi-types",
  "rusqlite",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "agentrsi-transparency"
+version = "0.1.0"
+dependencies = [
+ "agentrsi-audit",
+ "agentrsi-codec",
+ "agentrsi-crypto",
+ "agentrsi-evolution",
+ "agentrsi-types",
+ "ed25519-dalek",
+ "serde",
  "serde_json",
  "thiserror",
 ]

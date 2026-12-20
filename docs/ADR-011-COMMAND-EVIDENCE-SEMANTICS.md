@@ -309,6 +309,10 @@ plus the normal import path asserting equality.
 - Python: `test_p1_signed_commits_full_verify_and_keyring_binding`,
   `test_p1_production_gate_requires_signing_and_refuses_hash_only`,
   `test_p1_sqlite_read_faults_raise_in_python`.
-- Still open (blueprint P1.3 / R5 ongoing): PostgreSQL multi-instance
-  deployment, external witness archive service, and supply-chain
-  signing/SBOM.
+- External witness / transparency archive: implemented in ADR-013
+  (`agentrsi-transparency` + `agentrsi audit verify-archive`), covering
+  append-only checkpoint logs, Merkle inclusion/consistency proofs and
+  witness-signed tree heads. Independent witness custody, remote mirroring and
+  gossip remain operational controls.
+- Still open (blueprint R5 ongoing): PostgreSQL multi-instance deployment and
+  supply-chain signing/SBOM.

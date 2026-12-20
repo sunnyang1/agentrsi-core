@@ -194,7 +194,7 @@ The idea landed as a standalone Rust workspace in this repository, pushed as `su
 | R2 Pure governance kernel | Done | State machine, seven gates, rework counting, resource streams, anchors, Scorecard dominance, CRDT, independent semantic verifier, PyO3 binding |
 | R3 Persistence / runtime / Python cutover | Done | In-memory + SQLite stores, snapshots, Saga, Outbox idempotency, quotas, `KernelService`; authoritative writes cut over to Rust (`KernelSession`), fail-closed, zero shadow divergence (5 decisions, 116 events, 7 lifecycle scenarios / 37 steps); per-command receipt/idempotent replay, real decision evidence (`decision_hash`, `recorded_at`), single-transaction SQLite commits; JSONL journal is export-only |
 | R4 Evolution and execution proof | Done | Commit–reveal, approval domain v2, EXECUTE / ATTEST / CHALLENGE, transparency checkpoint digest with real witness signature verification (versioned keyring, key_version pinned, fail/missing_evidence closed) |
-| R5 Extension and productionisation | Done (core) / ongoing | Threat model review, audit/upgrade/rollback runbooks, failover drill, multi-tenant quota and service facade, governance snapshot injection (`DecisionContextSnapshot`), production configuration gate (`ADLRSI_KERNEL_AUTHORITATIVE=1` requires SQLite DB + keyring + signing key), SQLite crate builds and passes 19 tests (tenant-scoped `(tenant_id, stream_id)` keys, tenant-scoped audit namespace, v1→v2 migration, read fault semantics). PostgreSQL multi-instance, external witness archive and signed supply-chain releases remain the blueprint's ongoing phase |
+| R5 Extension and productionisation | Done (core) / ongoing | Threat model review, audit/upgrade/rollback runbooks, failover drill, multi-tenant quota and service facade, governance snapshot injection (`DecisionContextSnapshot`), production configuration gate (`ADLRSI_KERNEL_AUTHORITATIVE=1` requires SQLite DB + keyring + signing key), SQLite crate builds and passes 19 tests (tenant-scoped `(tenant_id, stream_id)` keys, tenant-scoped audit namespace, v1→v2 migration, read fault semantics). External transparency archive (`agentrsi-transparency`, `audit verify-archive`): append-only witness-signed checkpoint log with Merkle inclusion and consistency proofs. PostgreSQL multi-instance and signed supply-chain releases remain the blueprint's ongoing phase |
 
 #### 4.2 What was verified in this repository
 
@@ -202,7 +202,7 @@ Re-run on 2026-12-20:
 
 | Gate | Result |
 |---|---|
-| `cargo test --workspace --all-targets` | **105 passed, 0 failed** (includes P0 conformance 24 + CLI 7, P1 conformance 6 + CLI 2) |
+| `cargo test --workspace --all-targets` | **123 passed, 0 failed** (includes P0 conformance 24 + CLI 7, P1 conformance 6 + CLI 2, P1.3 transparency crate 12 + conformance 3 + CLI 3) |
 | `cargo test --manifest-path crates/agentrsi-store-sqlite/Cargo.toml` | **19 passed, 0 failed** (3 baseline + 4 store-contract + 7 atomicity/failure-injection + 3 tenant-isolation / legacy migration + 2 read-fault semantics) |
 | `cargo fmt --all -- --check` / `cargo clippy --workspace --all-targets -- -D warnings` | Clean (SQLite crate separately clean too) |
 | FIDES pytest through the PyO3 binding (8 files) | **98 passed, 7 skipped** (81 baseline + 12 prior adversarial + cross-tenant + stale-binding + 3 P1 signing/production/fault cases) |
@@ -211,6 +211,7 @@ Re-run on 2026-12-20:
 | `agentrsi audit verify --store evidence/kernel_stream_v2.jsonl --policy evidence/kernel_policy.json --keyring evidence/kernel_keyring.json` | `status: pass`, `mode: full`, `verified_range: [1,5]`, `signature_summary.verified: 5` (all events signed by `did:key:runbook-writer@1`), `head_hash: 9fcf4fb8…e6d3`; without keyring exits 1 `missing_evidence` |
 | `agentrsi audit diff --stream task:runbook-v2 --snapshot evidence/kernel_snapshot.json --policy evidence/kernel_policy.json --keyring evidence/kernel_keyring.json` | `consistent: true`, `snapshot_authentic: true`, `snapshot_provenance: verified`, exit 0; missing keyring/unsigned/wrong stream/version/forged head all exit 1 with explicit first divergence; `--mode hash_only` still checks metadata and reports `not_verified_hash_only` |
 | `agentrsi audit verify-checkpoint --checkpoint evidence/checkpoint.json --keyring evidence/checkpoint_keyring.json` | `status: pass`, `verified: 1`, `missing_key: 0`; no keyring exits 1 `missing_evidence` |
+| `agentrsi audit verify-archive --archive evidence/transparency_archive.json --keyring evidence/checkpoint_keyring.json --checkpoint evidence/checkpoint.json` | `status: pass`, `entries_verified: 1`, tree head witness verified, `checkpoint_inclusion.verified: true`; no keyring or `--min-witnesses 2` exits 1 `missing_evidence`; tampered root/forged signature/rollback/equivocation exit 1 `fail`; unknown schema `unsupported` |
 | `agentrsi audit verify` on valid lines followed by malformed JSONL | exit 1; stdout contains **no** `"status":"pass"` line (verdict computed across all reports before printing) |
 | `agentrsi audit diff --stream task:runbook-v2 --snapshot evidence/kernel_snapshot.json --policy evidence/kernel_policy.json --mode hash_only` | authentic stream `consistent: true`, exit 0; swapped first two events → L1 `stream_verification_failed` with `first_divergence`, `consistent: false`, exit 1; tampered middle hash with unchanged last event also fails |
 
@@ -224,6 +225,7 @@ Re-run on 2026-12-20:
 | KernelSession stream | `task:runbook-v2`, 5 signed events (`did:key:runbook-writer@1`), head `9fcf4fb867fe258f5660edc8208d78707a5d550e4cf93dbfe106d4fc8198e6d3`; snapshot provenance signed by `did:key:runbook-snapshot@1` (`evidence/kernel_keyring.json`) |
 | Policy | `adl-task-governance` v1, content hash `706598635b13021529a93f4aa8515fa32c49ebdb5666e5f276141d15bdd7c07d` |
 | Checkpoint | `runbook-drill-checkpoint` (`evidence/checkpoint.json`), digest `1d2f9e67c9943a0417f28db0fa5608d6c7fbcbb2dd6c540727da726d08a3a951`, witness `did:key:runbook-witness` v1 (keyring in `evidence/checkpoint_keyring.json`) |
+| Transparency archive | `evidence/transparency_archive.json`, log `did:key:runbook-transparency-log`, tree size 1, root `5ad84d3a76a81c58267befd9e302c425844f49ef95aef9e084f0e58146f8cf9e`, entry hash `6e4a3a2c1c2e8f76d85033d789e3f2277053b40e6b8a393199f924b4d4762558`, witness `did:key:runbook-witness` v1 |
 
 #### 4.4 Residual risks and open work (honest record)
 
@@ -231,8 +233,8 @@ These are deliberately not hidden or "wished away":
 
 1. **Bare `KernelSession` calls are gated by injected `DecisionContextSnapshot` evidence, not by hidden booleans.** Gates that need external facts (known capabilities, known parents, active DID actors, shared-resource state, policy revision) read them only from the snapshot; when the snapshot is missing or stale the kernel rejects with `InvalidContext` / `UnknownCapability` / `ParentNotFound` / `IdentityNotActive` / `ResourceConflict` / `StaleDecisionContext` instead of degrading to pass. `FIDES/adl_lite/kernel_authority.py` builds that snapshot from the attached registry and store on every commit (`_registry_snapshot`), and explicit `context_snapshot` is accepted for differential tests. Snapshot `schema_version` and `policy_revision` are validated.
 2. **Production configuration is fail-closed.** With `ADLRSI_KERNEL_AUTHORITATIVE=1`, sessions must be given `ADLRSI_KERNEL_DB` (or `db_path`), `ADLRSI_KERNEL_KEYRING` (or `keyring_path`), `ADLRSI_KERNEL_SIGNING_KEY` (or `signing_key_path`) and the binding; missing any of them, an unregistered/mismatched signing key, or a journal-only configuration raises at startup, and plain Python `TaskRegistry` / `GovernedTaskRegistry` refuse to write (`single_writer`). Without the switch plain Python registries remain open for development and differential runs — production must set it.
-3. **Audit enforces event signatures and snapshot provenance; missing evidence is reported, never passed.** `KernelSession` commits events signed by the configured `EventSigner` (`signer`, `key_version`), and `verify_jsonl` / `verify_jsonl_binding` / `audit verify` / `audit diff` / `verify-checkpoint` load a versioned keyring (signer + key_version), verify Ed25519 signatures, never fall back across key versions, and only report `pass` when every required signature verifies. `audit diff` in full mode requires snapshot `stream_id`/`stream_version`/`head_hash` plus provenance signed in the independent snapshot domain (`SNAPSHOT_DOMAIN_V2` with length-prefixed stream id). Production Python verification refuses `hash_only`. Residual: key distribution/rotation automation, HSM custody and an external witness archive are still operational work, not code guarantees.
-4. **External witness archive, PostgreSQL multi-instance failover, and supply-chain signing / SBOM** are the ongoing R5 phase. SQLite single-writer deployment is the current concrete target.
+3. **Audit enforces event signatures and snapshot provenance; missing evidence is reported, never passed.** `KernelSession` commits events signed by the configured `EventSigner` (`signer`, `key_version`), and `verify_jsonl` / `verify_jsonl_binding` / `audit verify` / `audit diff` / `verify-checkpoint` load a versioned keyring (signer + key_version), verify Ed25519 signatures, never fall back across key versions, and only report `pass` when every required signature verifies. `audit diff` in full mode requires snapshot `stream_id`/`stream_version`/`head_hash` plus provenance signed in the independent snapshot domain (`SNAPSHOT_DOMAIN_V2` with length-prefixed stream id). Production Python verification refuses `hash_only`. Residual: key distribution/rotation automation, HSM custody, independently operated witnesses and remote mirroring of the transparency archive remain operational work; the append-only archive with inclusion/consistency proofs is implemented (ADR-013, §4.7).
+4. **PostgreSQL multi-instance failover and supply-chain signing / SBOM** are the ongoing R5 phase. The external transparency archive is implemented (`agentrsi-transparency` + `audit verify-archive`, ADR-013, §4.7); SQLite single-writer deployment is the current concrete store target.
 5. **GitHub Actions is observed on every push.** Run `50605651779` (commit `0e63c33`) passed all three jobs — `test (ubuntu-latest)`, `test (windows-latest)`, `corpus-reproducibility`; the prior round's run `50576735436` (`17a1bec`) also passed all three. P1 run `50609619473` on `1e11941` passed all three on attempt 2 (attempt 1 raced the FIDES checkout before the P1 FIDES commit was pushed; recorded in §4.6). Cross-OS claims are backed by these runs and the committed digest baseline.
 6. **Cross-stream replay protection** (replaying old events into a new stream) is covered by `expected_version` + OCC + command idempotency (receipt lookup precedes version checks; a rejected command retried still returns the original rejection and decision hash without side effects); higher-level correlation validation belongs to the caller.
 7. **Independent boundary acceptance vs. existing tests.** The 26 P0 tests of the first round passed, yet an independent adversarial probe still reproduced four contract gaps that those tests did not cover. All four are now fixed at the storage / CLI / binding boundary and frozen as regression probes (see §4.5); "original suite green" and "independent boundary acceptance green" are tracked separately from here on.
@@ -256,6 +258,16 @@ The P1 review items from §4.5's follow-up are now implemented and frozen as fai
 3. **Store read faults and coverage (P1.2).** `EventStore` reads return `Result` in both backends; corrupt rows, missing tables and poisoned locks become errors (`ValueError` / `StoreError` at the binding), never empty collections or `None`. Shared resources emit `resource.claimed` / `resource.released` events ordered before task events and folded into resource state; non-V2 event schemas are `unsupported` with `unsupported_schema_version`. Tests: `p1_fault_semantics` (SQLite), `p1_audit_coverage`, FIDES `test_p1_sqlite_read_faults_raise_in_python`.
 4. **Gate record.** P1 closure: **105 Rust / 19 SQLite / 98 Python (7 skipped)** passed, 0 failed; shadow report zero divergence; canonical digest `9608943e…b6c2` unchanged. P0 closure remains 97 / 17 / 95. Records kept distinct in `evidence/FAILOVER_DRILL.md` §6.
 5. **Cloud CI observation.** Core push `1e11941` triggered run `50609619473`: attempt 1 failed only because the workflow checked out FIDES before the P1 FIDES commit reached GitHub (old `adr-011-tenant-scoped-v2` expected version vs new `adr-011-p1-signed-evidence-v3` binding); after FIDES push `d87c7fc`, rerun attempt 2 passed all three jobs — `corpus-reproducibility`, `test (ubuntu-latest)`, `test (windows-latest)`. FIDES `d87c7fc` / `6a3ee42` (ruff format): Compliance Ready success, test-fast 3.10–3.13 success, test-slow and benchmark success; ruff check/format clean; the separate FIDES CI `lint` job still reports 15 mypy errors in 3 files (baseline typing debt, not fixed by this round) — recorded honestly, not claimed green.
+
+#### 4.7 P1.3 external transparency archive: append-only checkpoints with Merkle proofs (2026-12-20)
+
+The blueprint's external-witness item is implemented as a verifiable archive rather than a new service dependency:
+
+1. **Archive contract (ADR-013).** `agentrsi-transparency` defines `agentrsi.transparency-archive.v1`: ordered entries chaining `(checkpoint_id, stream_heads, checkpoint_digest, prev_entry_hash, entry_hash, witness_signatures)` plus a witness-signed `tree_head`. Entry hashes bind the log id, index, previous hash, checkpoint id and canonical checkpoint digest with length prefixes; tree heads, checkpoints and snapshots use separate signing domains.
+2. **Merkle inclusion and consistency.** A domain-separated RFC 6962-style tree gives compact bottom-up inclusion proofs and append-only consistency proofs against a prior signed tree head; rollback, equivocation and forged roots fail closed. Unit tests brute-force all indices/sizes (inclusion up to 24 leaves, consistency up to 20 plus power-of-two and right-edge shapes).
+3. **Verification CLI.** `agentrsi audit verify-archive --archive <file> [--keyring <file>] [--min-witnesses <n>] [--checkpoint <file>] [--prior-tree-head <file>]` reports `pass` / `fail` / `missing_evidence` / `unsupported` and exits non-zero on anything but `pass`. Missing keyring/keys or under-quorum signatures are `missing_evidence`; tampering, missing checkpoints, rollback and equivocation are `fail`; unknown schema is `unsupported`. Optional `--checkpoint` proves Merkle inclusion of a checkpoint; optional `--prior-tree-head` proves the log only appended entries since that signed head.
+4. **Evidence and tests.** `evidence/transparency_archive.json` is regenerated deterministically by `cargo run -p agentrsi-transparency --example build_runbook_archive` (CI diffs it). Tests: crate unit tests (12: Merkle brute-force + archive verification), `p1_transparency_archive` (3 conformance), `p1_cli_transparency` (3 CLI). Gate record: **123 Rust / 19 SQLite / 98 Python (7 skipped)** passed, 0 failed; shadow report zero divergence; canonical digest `9608943e…b6c2` unchanged.
+5. **Not claimed closed.** Witness key independence/custody, remote tree-head mirroring / gossip and witness quorum policy remain operational controls; PostgreSQL multi-instance and supply-chain signing/SBOM are still open R5 work.
 
 ---
 
@@ -305,7 +317,8 @@ The P1 review items from §4.5's follow-up are now implemented and frozen as fai
 | `agentrsi-runtime` | `EnvelopeFactory`, command execution, Saga, Outbox consumption, quotas, `KernelService` | Sync boundary; tenant assertions; idempotent consumer |
 | `agentrsi-projections` | Rebuildable read models (e.g. task projection) | Never authoritative |
 | `agentrsi-audit` | L1 structure, L2 hash, L3 signature, L4 semantics, L6 projection consistency | Report statuses: `pass` / `fail` / `missing_evidence` / `unsupported` |
-| `agentrsi-cli` | `agentrsi audit verify / replay / explain / export-proof / diff / verify-checkpoint` | Non-zero exit on any non-pass |
+| `agentrsi-transparency` | Append-only witness-signed checkpoint archive, Merkle inclusion/consistency proofs, tree-head signatures | `agentrsi.transparency-archive.v1`; separate leaf/node/entry/tree-head signing domains; rollback and equivocation fail closed |
+| `agentrsi-cli` | `agentrsi audit verify / replay / explain / export-proof / diff / verify-checkpoint / verify-archive` | Non-zero exit on any non-pass |
 | `agentrsi-py` | PyO3 migration binding | `decide_json`, `fold_json`, `verify_jsonl_binding`, `legacy_hash_json`, `KernelSession` |
 | `agentrsi-conformance` | Golden vectors, 116-event corpus, property and differential tests | Works with `FIDES/` checkout or sibling oracle |
 
@@ -436,6 +449,12 @@ $BIN audit diff --stream task:runbook-v2 --snapshot evidence/kernel_snapshot.jso
 # bad signature, tampered digest or checkpoint id => fail, exit 1)
 $BIN audit verify-checkpoint --checkpoint evidence/checkpoint.json \
   --keyring evidence/checkpoint_keyring.json
+
+# Append-only transparency archive: entry chain + Merkle root + witness quorum,
+# optional checkpoint inclusion proof and optional consistency with a prior signed head
+$BIN audit verify-archive --archive evidence/transparency_archive.json \
+  --keyring evidence/checkpoint_keyring.json \
+  --checkpoint evidence/checkpoint.json
 ```
 
 Behavior guarantees:
@@ -480,6 +499,7 @@ Production cutover contract:
 | `golden/cross_platform_digest.txt` | Same canonical digest `9608943e…b6c2` under 3 timezone/locale settings; CI compares ubuntu vs windows |
 | `evidence/kernel_stream_v2.jsonl` + `kernel_policy.json` + `kernel_snapshot.json` + `kernel_keyring.json` | 5-event Rust-authored signed stream (`did:key:runbook-writer@1`), snapshot provenance signed by `did:key:runbook-snapshot@1`; full-mode `audit verify` / `replay` / `diff` pass with the versioned keyring; policy is required evidence |
 | `evidence/checkpoint.json` + `evidence/checkpoint_keyring.json` | Checkpoint `runbook-drill-checkpoint`, digest `1d2f9e67…a951`, witness count 1, real Ed25519 witness signature verified against `did:key:runbook-witness` v1 keyring; regenerate with `cargo run -p agentrsi-evolution --example sign_runbook_checkpoint` |
+| `evidence/transparency_archive.json` | Append-only archive log `did:key:runbook-transparency-log` with one entry chained to the checkpoint and a witness-signed Merkle tree head (`root_hash 5ad84d3a…cf9e`); `audit verify-archive` passes with inclusion of `evidence/checkpoint.json`; regenerate with `cargo run -p agentrsi-transparency --example build_runbook_archive` |
 | `evidence/v2_stream.jsonl` | Legacy read-only fixture |
 
 Regenerate the corpus (requires the FIDES venv / oracle):
@@ -490,6 +510,7 @@ FIDES/.venv/Scripts/python.exe golden/generate_corpus.py
 python golden/generate_kernel_evidence.py
 cargo run -p agentrsi-evolution --example sign_runbook_snapshot
 cargo run -p agentrsi-evolution --example sign_runbook_checkpoint
+cargo run -p agentrsi-transparency --example build_runbook_archive
 python golden/shadow_report.py
 ```
 
@@ -513,6 +534,7 @@ All in `schemas/`:
 | ADR-010 | PyO3 binding is a migration/differential interface, not a permanent hot path |
 | ADR-011 | Command receipt / evidence semantics (ids, reprocessing boundaries, evidence grades), single-transaction SQLite authority, real decision evidence and snapshot-injected gates, fail-closed CLI/checkpoints, signed checkpoints; transparency checkpoints sorted by stream ID, domain-separated, external witnesses required as evidence |
 | ADR-012 | Legacy events preserved verbatim; rollback rules before/after V2 writes; per-context cutover |
+| ADR-013 | External transparency archive: append-only witness-signed checkpoint log, RFC 6962-style Merkle inclusion and consistency proofs, tree-head signing domain and fail-closed verification states (`docs/ADR-013-TRANSPARENCY-ARCHIVE.md`) |
 
 Formal mapping (Coq / TLA⁺ theorems ↔ Rust tests) lives in `schemas/FORMAL-MAPPING.md`.
 
@@ -524,6 +546,7 @@ Formal mapping (Coq / TLA⁺ theorems ↔ Rust tests) lives in `schemas/FORMAL-M
 |---|---|
 | `docs/THREAT_MODEL.md` | STRIDE review, trust boundaries, five security invariants, residual risk register |
 | `docs/RUNBOOKS.md` | Executable audit, upgrade, rollback and failover procedures |
+| `docs/ADR-013-TRANSPARENCY-ARCHIVE.md` | Append-only transparency archive schema, Merkle proof algorithms, verification semantics and residual risks |
 | `evidence/FAILOVER_DRILL.md` | Recorded command outputs for concurrency, idempotency, crash/recovery, checkpoint and cutover drills |
 | `evidence/CROSS_PLATFORM.md` | Timezone/locale digest consistency and replay determinism evidence |
 | `schemas/ADR-*.md` | Decision records |

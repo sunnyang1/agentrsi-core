@@ -477,3 +477,79 @@ cargo run -q -p agentrsi-evolution --example sign_runbook_checkpoint
 - 云端 CI（实际查询 GitHub Actions API）：
   - core push `1e11941` → run `50609619473`。attempt 1 的 `test (ubuntu-latest)` 在 pytest 步骤失败（14 failed）：workflow 在 FIDES P1 提交推送前 checkout 了旧 FIDES（`EXPECTED_KERNEL_CONTRACT_VERSION = adr-011-tenant-scoped-v2`），而新构建 binding 为 `adr-011-p1-signed-evidence-v3`；同时旧测试对资源事件版本的期望也不同。FIDES push `d87c7fc` 后 `rerun`（attempt 2）：三个任务全部 `success` —— `corpus-reproducibility`、`test (ubuntu-latest)`、`test (windows-latest)`（双平台均跑通 P0/P1 套件、签名证据重生成 + `git diff --exit-code`、full/hash_only CLI smoke）。
   - FIDES push `d87c7fc` + 格式化修复 `6a3ee42`：Compliance Ready Check success，test-fast（3.10/3.11/3.12/3.13）、test-slow、benchmark 均 success；本地 `ruff check` / `ruff format --check` clean。FIDES `CI` 工作流的 `lint` 任务仍失败于 15 个既有 mypy 错误（`agents/bus.py`、`agents/runtime.py`、`kernel_authority.py` 的 `no-any-return` / mixin 属性等基线类型问题，本轮未修复），不将其记为绿色。
+
+## 7. P1.3 外部透明归档：追加式检查点日志与 Merkle 证明（2026-12-20）
+
+### 7.1 门禁实跑（Windows 本地，2026-12-20）
+
+```bash
+# 格式与静态检查（workspace；SQLite crate 本轮未改动但仍在 CI 复跑）
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+
+# workspace 全量（含 P0/P1/P1.3 套件与新增 agentrsi-transparency 单元测试）
+cargo test --workspace --all-targets
+# 123 passed, 0 failed
+#   p1_transparency_archive (conformance): 3 passed
+#   p1_cli_transparency (CLI): 3 passed
+#   agentrsi-transparency unit: 12 passed
+#   （其余 105 为 P0/P1 既有套件，无回归）
+
+# SQLite crate 全量（未改动，复跑确认）
+cargo test --manifest-path crates/agentrsi-store-sqlite/Cargo.toml
+# 19 passed, 0 failed
+
+# Python 8 文件（新构建 binding；契约版本仍为 adr-011-p1-signed-evidence-v3）
+# 98 passed, 7 skipped
+
+# 影子差分与规范摘要
+python golden/shadow_report.py
+# {"decision_divergences":0,"hash_divergences":0,"lifecycle_divergences":0,"events":116,
+#  "decisions":5,"lifecycle_scenarios":7,"lifecycle_steps":37,"zero_divergence":true}
+python golden/canonical_digest.py
+# 9608943e7eddb252928af123bdaf6cc8b2102ca7c78e42fb96e22e2838b6c2（与基线一致）
+```
+
+### 7.2 证据重生成（透明归档确定性）
+
+```bash
+cargo run -q -p agentrsi-transparency --example build_runbook_archive
+# {"checkpoint_id":"runbook-drill-checkpoint",
+#  "entry_hash":"6e4a3a2c1c2e8f76d85033d789e3f2277053b40e6b8a393199f924b4d4762558",
+#  "log_id":"did:key:runbook-transparency-log",
+#  "root_hash":"5ad84d3a76a81c58267befd9e302c425844f49ef95aef9e084f0e58146f8cf9e",
+#  "tree_size":1}
+```
+
+产物 `evidence/transparency_archive.json`（LF）：条目 0 `prev_entry_hash=00…00`、`checkpoint_digest=1d2f9e67…a951`、见证签名来自 `evidence/checkpoint.json`（`did:key:runbook-witness@1`），`tree_head` 由固定演练种子 `0x42*32` 在 `TRANSPARENCY_TREE_HEAD_DOMAIN_V2` 域签名的 Merkle 根 `5ad84d3a…cf9e`；重生成后与提交内容逐字节一致（CI 以 `git diff --exit-code` 校验）。
+
+### 7.3 CLI 正反例（实际输出）
+
+```bash
+$BIN audit verify-archive --archive evidence/transparency_archive.json \
+  --keyring evidence/checkpoint_keyring.json --checkpoint evidence/checkpoint.json
+# 退出 0；"status":"pass","entries_verified":1,"entry_witness_signatures_verified":1,
+# "tree_head_witness_signatures_verified":1,"tree_head_distinct_witnesses":1,
+# "checkpoint_inclusion":{"included":true,"verified":true,"entry_index":0,
+#  "checkpoint_digest":"1d2f9e67…a951","tree_size":1,"proof":[]}
+
+$BIN audit verify-archive --archive evidence/transparency_archive.json \
+  --keyring evidence/checkpoint_keyring.json --min-witnesses 2
+# 退出 1；"status":"missing_evidence","first_divergence":{"error_code":"insufficient_entry_witnesses",
+# "required":2,"verified_distinct":1}
+
+$BIN audit verify-archive --archive evidence/transparency_archive.json
+# 退出 1；"status":"missing_evidence","first_divergence":{"error_code":"missing_public_key",
+# "scope":"entry","signer":"did:key:runbook-witness","key_version":1}
+```
+
+CLI 套件 `p1_cli_transparency`（3 个测试）与 conformance 套件 `p1_transparency_archive`（3 个测试）另外覆盖：多条目归档（3 条目 × 2 见证）法定人数 2 通过、`--checkpoint` 条目 1 的 Merkle 包含证明（proof 非空）、`--prior-tree-head` 大小 2→3 的追加一致性证明（proof 非空）；部分 keyring（2 见证仅 1 把公钥）→ `missing_evidence`；篡改树头根 → `fail tree_head_root_mismatch`；伪造树头签名 → `fail tree_head_signature_invalid`；重写条目链/摘要/索引 → `fail entry_prev_hash_mismatch` / `entry_checkpoint_digest_mismatch` / `entry_index_mismatch`；归档中不存在的检查点 → `fail checkpoint_not_in_archive`；树头回滚（prior size 4 > 3）→ `fail tree_head_rollback`；同大小不同根 → `fail tree_head_equivocation`；伪造前缀根 → `fail consistency_invalid`；未签名 prior 树头 → `missing_evidence missing_prior_tree_head_witnesses`；未知 schema → `unsupported unsupported_archive_schema`；缺 `--archive`/畸形归档 JSON 退出非零且 stdout 无 `pass`。
+
+单元测试另外对 Merkle 证明做穷举：包含性对 `n=1..24` 全部索引（错误索引/错误叶/错误根/篡改或截断 proof 均拒绝），一致性对 `1 ≤ m ≤ n ≤ 20` 全部组合（错误根、截断/加长 proof、取错旧大小、回滚均拒绝），并覆盖 2 的幂与右边界形状；树头签名域与检查点域可区分（检查点域签名不能通过树头验签）。
+
+### 7.4 结论与未完成项
+
+- P1.3 外部透明归档：追加式检查点日志、条目哈希链、域分离 Merkle 树、树头见证签名、包含性与一致性证明、`audit verify-archive` 的 `pass` / `fail` / `missing_evidence` / `unsupported` 语义全部落地并有正反例；文档 `docs/ADR-013-TRANSPARENCY-ARCHIVE.md`。
+- 本轮本地全量：**123 Rust / 19 SQLite / 98 Python（7 skipped）**，shadow 零分歧，digest 不变；与 P0（97 / 17 / 95）、P1.1/P1.2（105 / 19 / 98）记录分别区分。
+- 仍未实施（不在本轮声明已关闭）：PostgreSQL 多实例与行级权限、供应链签名与 SBOM；独立见证密钥托管、异地镜像/见证间 gossip 与见证轮换策略属运维控制，演练归档使用公开测试种子。
+- 云端 CI：push 后由 GitHub Actions 实测并记录。

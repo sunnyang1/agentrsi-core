@@ -16,6 +16,7 @@ agentrsi-evolution = { workspace = true }
 agentrsi-store = { workspace = true }
 agentrsi-runtime = { workspace = true }
 agentrsi-audit = { workspace = true }
+agentrsi-transparency = { workspace = true }
 agentrsi-projections = { workspace = true }
 serde_json = { workspace = true }
 

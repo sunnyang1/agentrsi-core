@@ -13,6 +13,7 @@ use agentrsi_audit::{
 use agentrsi_evolution::{
     checkpoint_digest, verify_checkpoint_signature, verify_snapshot_signature, EvolutionError,
 };
+use agentrsi_transparency::{verify_archive_with_evidence, ArchiveStatus};
 use agentrsi_types::{
     EventEnvelope, EventSignature, Hash256, PolicySnapshot, StreamId, StreamVersion, TenantId,
 };
@@ -31,6 +32,11 @@ fn usage() {
            (full mode requires snapshot stream_id/stream_version/head_hash and a\n\
             provenance signature verifiable with --keyring)\n\
            audit verify-checkpoint --checkpoint <file> [--keyring <file>]\n\
+           audit verify-archive --archive <file> [--keyring <file>] [--min-witnesses <n>]\n\
+             [--checkpoint <file>] [--prior-tree-head <file>]\n\
+           (verify-archive checks the append-only checkpoint log, entry and tree-head\n\
+            witness quorum; optional checkpoint proves Merkle inclusion, optional\n\
+            prior tree head proves append-only consistency)\n\
          "
     );
 }
@@ -483,8 +489,71 @@ fn run(args: &[String]) -> CliResult<()> {
             let keyring = load_keyring(args)?;
             verify_checkpoint(&checkpoint, &keyring)
         }
+        ("audit", "verify-archive") => verify_archive(args),
         _ => Err("unknown command".into()),
     }
+}
+
+fn verify_archive(args: &[String]) -> CliResult<()> {
+    let archive_path =
+        value_of(args, "--archive").ok_or_else(|| "--archive <file> is required".to_string())?;
+    let archive_text = read_file(&archive_path, "archive")?;
+    let archive_value: serde_json::Value = serde_json::from_str(&archive_text)
+        .map_err(|e| format!("invalid archive JSON {archive_path}: {e}"))?;
+    if !archive_value.is_object() {
+        return Err("invalid archive: expected JSON object".into());
+    }
+    let keyring = load_keyring(args)?;
+    let min_witnesses = match value_of(args, "--min-witnesses") {
+        None => 1usize,
+        Some(raw) => raw
+            .parse::<usize>()
+            .map_err(|_| format!("invalid --min-witnesses {raw}: expected positive integer"))?
+            .max(1),
+    };
+    let checkpoint_value = match value_of(args, "--checkpoint") {
+        Some(path) => {
+            let text = read_file(&path, "checkpoint")?;
+            let value: serde_json::Value = serde_json::from_str(&text)
+                .map_err(|e| format!("invalid checkpoint JSON {path}: {e}"))?;
+            if !value.is_object() {
+                return Err(format!("invalid checkpoint {path}: expected JSON object"));
+            }
+            Some(value)
+        }
+        None => None,
+    };
+    let prior_value = match value_of(args, "--prior-tree-head") {
+        Some(path) => {
+            let text = read_file(&path, "prior tree head")?;
+            let value: serde_json::Value = serde_json::from_str(&text)
+                .map_err(|e| format!("invalid prior tree head JSON {path}: {e}"))?;
+            if !value.is_object() {
+                return Err(format!(
+                    "invalid prior tree head {path}: expected JSON object"
+                ));
+            }
+            Some(value)
+        }
+        None => None,
+    };
+    let report = verify_archive_with_evidence(
+        &archive_value,
+        checkpoint_value.as_ref(),
+        prior_value.as_ref(),
+        &keyring,
+        min_witnesses,
+    );
+    let output = serde_json::to_string(&report)
+        .map_err(|e| format!("archive report serialization error: {e}"))?;
+    println!("{output}");
+    if report.status != ArchiveStatus::Pass {
+        return Err(format!(
+            "transparency archive verification did not pass: {}",
+            report.status.as_str()
+        ));
+    }
+    Ok(())
 }
 
 fn verify_checkpoint(checkpoint: &serde_json::Value, keyring: &Keyring) -> CliResult<()> {
@@ -676,6 +745,7 @@ fn main() {
             | ("audit", "export-proof")
             | ("audit", "diff")
             | ("audit", "verify-checkpoint")
+            | ("audit", "verify-archive")
     );
     if !known {
         usage();

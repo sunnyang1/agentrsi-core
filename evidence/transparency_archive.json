@@ -1,0 +1,38 @@
+{
+  "schema": "agentrsi.transparency-archive.v1",
+  "log_id": "did:key:runbook-transparency-log",
+  "entries": [
+    {
+      "index": 0,
+      "checkpoint_id": "runbook-drill-checkpoint",
+      "stream_heads": [
+        [
+          "task:runbook-v2",
+          5,
+          "9fcf4fb867fe258f5660edc8208d78707a5d550e4cf93dbfe106d4fc8198e6d3"
+        ]
+      ],
+      "checkpoint_digest": "1d2f9e67c9943a0417f28db0fa5608d6c7fbcbb2dd6c540727da726d08a3a951",
+      "prev_entry_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "entry_hash": "6e4a3a2c1c2e8f76d85033d789e3f2277053b40e6b8a393199f924b4d4762558",
+      "witness_signatures": [
+        {
+          "signer": "did:key:runbook-witness",
+          "key_version": 1,
+          "signature_hex": "8f0ebb6fbcc384d87e5cf8f1b055cde96da86d00e6d44373bd5e812f5e833749524cdeed3ff7345d4572f1f3ef6c98efbfe1436f5155776946147b885ee51e09"
+        }
+      ]
+    }
+  ],
+  "tree_head": {
+    "tree_size": 1,
+    "root_hash": "5ad84d3a76a81c58267befd9e302c425844f49ef95aef9e084f0e58146f8cf9e",
+    "witness_signatures": [
+      {
+        "signer": "did:key:runbook-witness",
+        "key_version": 1,
+        "signature_hex": "d196c9df4733dbab52e0b36a090940639dee94b22e1d126a9aba4f151a2deb12421d798537cdc81edf2bfae121e63d0dc842985238c6efb0c04b09f682022d01"
+      }
+    ]
+  }
+}
