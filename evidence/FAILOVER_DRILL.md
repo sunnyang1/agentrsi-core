@@ -624,4 +624,4 @@ PYTHONPATH=$(python golden/binding_path.py) python golden/canonical_digest.py
 
 - 本地全量：**126 Rust / 19 SQLite / 15 PostgreSQL / 98 Python（7 skipped）** 通过，0 failed；shadow 零分歧；digest 与基线一致；证据确定性零 diff；SBOM/许可证/cargo-deny/签名演练全部通过。
 - 仍未关闭（不声明已完成）：PostgreSQL 生产运维项（`agentrsi_app` 凭证配置与轮换、禁止 superuser/owner 连接、单主/热备切换演练、TLS 终止、SQLite→PostgreSQL 数据迁移）；发布密钥 HSM 托管与轮换、`release.yml` 首次真实 tag 执行、PyO3 wheel 与 OS 包纳入 SBOM/发布清单、GitHub OIDC 证明的独立性；`RUSTSEC-2026-0620` 待上游修复；透明归档见证密钥托管/异地镜像/gossip/轮换仍属运维项。
-- 云端 CI：本轮 core 推送后待观察（结果确认后更新本节与 README §4.8）。
+- 云端 CI（实际查询 GitHub Actions API）：core push `e029521` → run `50642087173`（`agentrsi-core CI`，2026-12-20T15:11:25Z），5 个 job 全部 `success`：`test (ubuntu-latest)`、`test (windows-latest)`、`corpus-reproducibility`、`postgres-store`、`supply-chain`（含三份 manifest 的 cargo-deny、SBOM `--check`、许可证门禁与供应链签名演练）。FIDES 侧 `0aedb12` → run `50636116716`（`CI`）与 `50636116625`（`Compliance Ready Check`）均为 `success`。本节文档更新提交由后续 CI run 复验。
