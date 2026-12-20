@@ -33,6 +33,7 @@ dependencies = [
  "agentrsi-codec",
  "agentrsi-crypto",
  "agentrsi-types",
+ "serde_json",
  "thiserror",
 ]
 

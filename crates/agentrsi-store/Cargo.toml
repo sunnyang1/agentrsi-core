@@ -10,3 +10,4 @@ agentrsi-types = { workspace = true }
 agentrsi-codec = { workspace = true }
 agentrsi-crypto = { workspace = true }
 thiserror = { workspace = true }
+serde_json = { workspace = true }

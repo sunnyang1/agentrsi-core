@@ -1,35 +1,32 @@
 #![forbid(unsafe_code)]
 //! CLI for audit / replay / explain / export. No write path to the kernel.
+//!
+//! Fail-closed contract (ADR-011 §4): empty input, malformed JSONL, missing
+//! target stream, missing/invalid snapshot, missing snapshot head and empty
+//! replay streams exit non-zero and never report `pass` / `consistent: true`.
 
-use std::collections::BTreeMap;
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 
-use agentrsi_audit::{verify_jsonl, verify_stream, AuditReport, VerifyOptions};
-use agentrsi_types::{EventEnvelope, PolicySnapshot, StreamId, StreamVersion};
+use agentrsi_audit::{
+    verify_jsonl, verify_stream, AuditMode, AuditReport, AuditStatus, Keyring, VerifyOptions,
+};
+use agentrsi_evolution::{checkpoint_digest, verify_checkpoint_signature, EvolutionError};
+use agentrsi_types::{
+    EventEnvelope, EventSignature, Hash256, PolicySnapshot, StreamId, StreamVersion, TenantId,
+};
 
-fn load_policy(args: &[String]) -> Option<PolicySnapshot> {
-    let path = value_of(args, "--policy")?;
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| {
-        eprintln!("cannot read policy {path}: {e}");
-        std::process::exit(1);
-    });
-    let snapshot: PolicySnapshot = serde_json::from_str(&text).unwrap_or_else(|e| {
-        eprintln!("invalid policy snapshot {path}: {e}");
-        std::process::exit(1);
-    });
-    Some(snapshot)
-}
+type CliResult<T> = Result<T, String>;
 
 fn usage() {
     eprintln!(
         "agentrsi <command> [args]\n\
-         commands:\n\
-           audit verify --store <path> [--policy <file>]  verify a JSONL event export\n\
-           audit replay --stream <id> [--policy <file>]    replay a stream from JSONL on stdin\n\
-           audit explain --event <id>       explain one event from stdin\n\
-           audit export-proof --stream <id> export Merkle proof inputs (JSONL on stdin)\n\
-           audit diff --stream <id> --snapshot <file>\n\
-           audit verify-checkpoint --checkpoint <file>\n\
+         commands://n//
+           audit verify --store <path> [--policy <file>] [--keyring <file>] [--mode full|hash_only] [--tenant <id>]\n\
+           audit replay --stream <id> [--policy <file>] [--keyring <file>] [--mode full|hash_only]   replay JSONL from stdin\n\
+           audit explain --event <id>                              explain one event from JSONL\n\
+           audit export-proof --stream <id>                        export Merkle proof inputs from JSONL\n\
+           audit diff --stream <id> --snapshot <file>              compare replay head with snapshot\n\
+           audit verify-checkpoint --checkpoint <file> [--keyring <file>]\n\
          "
     );
 }
@@ -40,11 +37,418 @@ fn read_stdin() -> String {
     input
 }
 
-fn parse_envelopes(input: &str) -> Vec<EventEnvelope> {
-    input
-        .lines()
-        .filter_map(|line| serde_json::from_str::<EventEnvelope>(line).ok())
-        .collect()
+fn read_file(path: &str, what: &str) -> CliResult<String> {
+    if path.trim().is_empty() {
+        return Err(format!("{what} path is required"));
+    }
+    std::fs::read_to_string(path).map_err(|e| format!("cannot read {what} {path}: {e}"))
+}
+
+fn load_policy(args: &[String]) -> CliResult<Option<PolicySnapshot>> {
+    let Some(path) = value_of(args, "--policy") else {
+        return Ok(None);
+    };
+    let text = read_file(&path, "policy")?;
+    let snapshot: PolicySnapshot =
+        serde_json::from_str(&text).map_err(|e| format!("invalid policy snapshot {path}: {e}"))?;
+    Ok(Some(snapshot))
+}
+
+fn load_keyring(args: &[String]) -> CliResult<Keyring> {
+    let Some(path) = value_of(args, "--keyring") else {
+        return Ok(Keyring::new());
+    };
+    let text = read_file(&path, "keyring")?;
+    let value: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("invalid keyring JSON {path}: {e}"))?;
+    Keyring::from_json(&value).map_err(|e| format!("invalid keyring {path}: {e}"))
+}
+
+fn load_mode(args: &[String]) -> CliResult<AuditMode> {
+    match value_of(args, "--mode").as_deref() {
+        None | Some("full") => Ok(AuditMode::Full),
+        Some("hash_only") => Ok(AuditMode::HashOnly),
+        Some(other) => Err(format!("invalid --mode {other} (expected full|hash_only)")),
+    }
+}
+
+fn load_tenant(args: &[String]) -> CliResult<Option<TenantId>> {
+    match value_of(args, "--tenant") {
+        None => Ok(None),
+        Some(raw) => TenantId::new(&raw)
+            .map(Some)
+            .map_err(|e| format!("invalid --tenant {raw}: {e}")),
+    }
+}
+
+/// Parse JSONL strictly. Blank lines are ignored, any malformed line or an
+/// input with no envelopes is an error (never silently dropped).
+fn parse_envelopes(input: &str) -> CliResult<Vec<EventEnvelope>> {
+    if input.trim().is_empty() {
+        return Err("empty input: no event envelopes".into());
+    }
+    let mut out = Vec::new();
+    for (index, line) in input.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let envelope: EventEnvelope = serde_json::from_str(line)
+            .map_err(|e| format!("malformed JSONL at line {}: {e}", index + 1))?;
+        out.push(envelope);
+    }
+    if out.is_empty() {
+        return Err("empty input: no event envelopes".into());
+    }
+    Ok(out)
+}
+
+fn stream_events(envelopes: Vec<EventEnvelope>, stream: &str) -> CliResult<Vec<EventEnvelope>> {
+    if stream.trim().is_empty() {
+        return Err("--stream is required".into());
+    }
+    let selected: Vec<EventEnvelope> = envelopes
+        .into_iter()
+        .filter(|e| e.content.stream_id.as_str() == stream)
+        .collect();
+    if selected.is_empty() {
+        return Err(format!("stream {stream} not found in input"));
+    }
+    Ok(selected)
+}
+
+fn run(args: &[String]) -> CliResult<()> {
+    let command = args.first().map(String::as_str).unwrap_or("");
+    let subcommand = args.get(1).map(String::as_str).unwrap_or("");
+    match (command, subcommand) {
+        ("audit", "verify") => {
+            let path = value_of(args, "--store")
+                .ok_or_else(|| "--store <path> is required".to_string())?;
+            let input = read_file(&path, "store")?;
+            if input.trim().is_empty() {
+                return Err(format!("empty input: {path} contains no events"));
+            }
+            let keyring = load_keyring(args)?;
+            let mode = load_mode(args)?;
+            let policy = load_policy(args)?;
+            let tenant = load_tenant(args)?;
+            let lines: Vec<String> = input.lines().map(String::from).collect();
+            let options = VerifyOptions {
+                from: StreamVersion::ZERO,
+                to: None,
+                keyring: &keyring,
+                policy: policy.as_ref(),
+                tenant: tenant.as_ref(),
+                mode,
+            };
+            let reports =
+                verify_jsonl(&lines, &options).map_err(|e| format!("audit error: {e}"))?;
+            if reports.is_empty() {
+                return Err("empty input: no events verified".into());
+            }
+            print_reports(&reports);
+            if let Some(report) = reports.iter().find(|r| r.status != AuditStatus::Pass) {
+                return Err(format!(
+                    "audit did not pass: stream {} status {:?}",
+                    report.stream_id, report.status
+                ));
+            }
+            Ok(())
+        }
+        ("audit", "replay") => {
+            let stream = value_of(args, "--stream")
+                .ok_or_else(|| "--stream <id> is required".to_string())?;
+            let envelopes = stream_events(parse_envelopes(&read_stdin())?, &stream)?;
+            let from = envelopes
+                .iter()
+                .map(|e| e.content.stream_version)
+                .min()
+                .unwrap_or(StreamVersion::ZERO);
+            let to = envelopes.iter().map(|e| e.content.stream_version).max();
+            let keyring = load_keyring(args)?;
+            let mode = load_mode(args)?;
+            let policy = load_policy(args)?;
+            let tenant = load_tenant(args)?;
+            let options = VerifyOptions {
+                from,
+                to,
+                keyring: &keyring,
+                policy: policy.as_ref(),
+                tenant: tenant.as_ref(),
+                mode,
+            };
+            let stream_id = StreamId::from_verified(&stream);
+            let report = verify_stream(&stream_id, &envelopes, &options)
+                .map_err(|e| format!("replay error: {e}"))?;
+            print_reports(std::slice::from_ref(&report));
+            if report.status != AuditStatus::Pass {
+                return Err(format!(
+                    "replay did not pass: stream {stream} status {:?}",
+                    report.status
+                ));
+            }
+            Ok(())
+        }
+        ("audit", "explain") => {
+            let event_id =
+                value_of(args, "--event").ok_or_else(|| "--event <id> is required".to_string())?;
+            let envelopes = parse_envelopes(&read_stdin())?;
+            match envelopes
+                .iter()
+                .find(|e| e.content.event_id.as_str() == event_id)
+            {
+                Some(event) => {
+                    let json = serde_json::to_string_pretty(event)
+                        .map_err(|e| format!("encode error: {e}"))?;
+                    println!("{json}");
+                    Ok(())
+                }
+                None => Err(format!("event {event_id} not found")),
+            }
+        }
+        ("audit", "export-proof") => {
+            let stream = value_of(args, "--stream")
+                .ok_or_else(|| "--stream <id> is required".to_string())?;
+            let envelopes = stream_events(parse_envelopes(&read_stdin())?, &stream)?;
+            let hashes: Vec<String> = envelopes.iter().map(|e| e.hash.to_hex()).collect();
+            println!(
+                "{}",
+                serde_json::json!({ "stream": stream, "event_hashes": hashes })
+            );
+            Ok(())
+        }
+        ("audit", "diff") => {
+            let stream = value_of(args, "--stream")
+                .ok_or_else(|| "--stream <id> is required".to_string())?;
+            let snapshot_path = value_of(args, "--snapshot")
+                .ok_or_else(|| "--snapshot <file> is required".to_string())?;
+            let envelopes = stream_events(parse_envelopes(&read_stdin())?, &stream)?;
+            let replay_head = envelopes
+                .last()
+                .map(|e| e.hash.to_hex())
+                .ok_or_else(|| "empty replay stream".to_string())?;
+            let snapshot_text = read_file(&snapshot_path, "snapshot")?;
+            let snapshot: serde_json::Value = serde_json::from_str(&snapshot_text)
+                .map_err(|e| format!("invalid snapshot JSON {snapshot_path}: {e}"))?;
+            if !snapshot.is_object() {
+                return Err(format!(
+                    "invalid snapshot {snapshot_path}: expected JSON object"
+                ));
+            }
+            let snapshot_head = snapshot
+                .get("head_hash")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| format!("snapshot {snapshot_path} missing head_hash"))?
+                .to_string();
+            let consistent = snapshot_head == replay_head;
+            let mut output = serde_json::json!({
+                "stream": stream,
+                "replay_head": replay_head,
+                "snapshot_head": snapshot_head,
+                "consistent": consistent,
+            });
+            if !consistent {
+                output["first_divergence"] = serde_json::json!({
+                    "stream": stream,
+                    "error_code": "head_mismatch",
+                    "expected_head_hash": snapshot_head,
+                    "actual_head_hash": replay_head,
+                });
+            }
+            println!("{output}");
+            if !consistent {
+                return Err(format!(
+                    "snapshot head mismatch for stream {stream}: snapshot {snapshot_head} != replay {replay_head}"
+                ));
+            }
+            Ok(())
+        }
+        ("audit", "verify-checkpoint") => {
+            let path = value_of(args, "--checkpoint")
+                .ok_or_else(|| "--checkpoint <file> is required".to_string())?;
+            let text = read_file(&path, "checkpoint")?;
+            let checkpoint: serde_json::Value =
+                serde_json::from_str(&text).map_err(|e| format!("invalid checkpoint JSON: {e}"))?;
+            if !checkpoint.is_object() {
+                return Err("invalid checkpoint: expected JSON object".into());
+            }
+            let keyring = load_keyring(args)?;
+            verify_checkpoint(&checkpoint, &keyring)
+        }
+        _ => Err("unknown command".into()),
+    }
+}
+
+fn verify_checkpoint(checkpoint: &serde_json::Value, keyring: &Keyring) -> CliResult<()> {
+    let checkpoint_id = checkpoint
+        .get("checkpoint_id")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| "invalid checkpoint: missing checkpoint_id".to_string())?
+        .to_string();
+
+    let heads_value = checkpoint
+        .get("stream_heads")
+        .cloned()
+        .ok_or_else(|| "invalid checkpoint: missing stream_heads".to_string())?;
+    let heads: Vec<(String, u64, Hash256)> = serde_json::from_value(heads_value)
+        .map_err(|e| format!("invalid checkpoint: bad stream_heads: {e}"))?;
+    if heads.is_empty() {
+        return Err("invalid checkpoint: empty stream_heads".into());
+    }
+
+    let computed = checkpoint_digest(&heads)
+        .map_err(|e| format!("invalid checkpoint: cannot compute digest: {e}"))?;
+    let declared_text = checkpoint
+        .get("digest")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "invalid checkpoint: missing digest".to_string())?;
+    let declared = Hash256::from_hex(declared_text)
+        .map_err(|e| format!("invalid checkpoint: bad digest: {e}"))?;
+
+    let mut status = "pass";
+    let mut first_divergence: Option<serde_json::Value> = None;
+
+    if declared != computed {
+        status = "fail";
+        first_divergence = Some(serde_json::json!({
+            "error_code": "checkpoint_digest_mismatch",
+            "checkpoint_id": checkpoint_id,
+            "expected_digest": computed.to_hex(),
+            "declared_digest": declared.to_hex(),
+        }));
+    }
+
+    let witness_values: Vec<serde_json::Value> = match checkpoint.get("witness_signatures") {
+        None | Some(serde_json::Value::Null) => Vec::new(),
+        Some(serde_json::Value::Array(items)) => items.clone(),
+        Some(_) => {
+            status = "fail";
+            first_divergence.get_or_insert_with(|| {
+                serde_json::json!({
+                    "error_code": "witness_signatures_not_array",
+                    "checkpoint_id": checkpoint_id,
+                })
+            });
+            Vec::new()
+        }
+    };
+    let witness_count = witness_values.len();
+    let mut verified = 0usize;
+    let mut missing_key = 0usize;
+
+    for (index, entry) in witness_values.iter().enumerate() {
+        let signature: EventSignature = match serde_json::from_value(entry.clone()) {
+            Ok(sig) => sig,
+            Err(e) => {
+                status = "fail";
+                first_divergence.get_or_insert_with(|| {
+                    serde_json::json!({
+                        "error_code": "invalid_witness_entry",
+                        "checkpoint_id": checkpoint_id,
+                        "witness_index": index,
+                        "detail": e.to_string(),
+                    })
+                });
+                continue;
+            }
+        };
+        if signature.signer.as_str().trim().is_empty() {
+            status = "fail";
+            first_divergence.get_or_insert_with(|| {
+                serde_json::json!({
+                    "error_code": "invalid_witness_entry",
+                    "checkpoint_id": checkpoint_id,
+                    "witness_index": index,
+                    "detail": "empty signer",
+                })
+            });
+            continue;
+        }
+        match keyring.lookup(signature.signer.as_str(), signature.key_version) {
+            None => {
+                missing_key += 1;
+                if first_divergence.is_none() {
+                    first_divergence = Some(serde_json::json!({
+                        "error_code": "missing_public_key",
+                        "checkpoint_id": checkpoint_id,
+                        "signer": signature.signer.as_str(),
+                        "key_version": signature.key_version,
+                    }));
+                }
+            }
+            Some(key) => {
+                match verify_checkpoint_signature(key, &checkpoint_id, computed, &signature) {
+                    Ok(()) => verified += 1,
+                    Err(EvolutionError::Approval(_)) => {
+                        status = "fail";
+                        first_divergence.get_or_insert_with(|| {
+                            serde_json::json!({
+                                "error_code": "checkpoint_signature_invalid",
+                                "checkpoint_id": checkpoint_id,
+                                "signer": signature.signer.as_str(),
+                                "key_version": signature.key_version,
+                            })
+                        });
+                    }
+                    Err(e) => {
+                        status = "fail";
+                        first_divergence = Some(serde_json::json!({
+                            "error_code": "checkpoint_signature_invalid",
+                            "checkpoint_id": checkpoint_id,
+                            "signer": signature.signer.as_str(),
+                            "key_version": signature.key_version,
+                            "detail": e.to_string(),
+                        }));
+                    }
+                }
+            }
+        }
+    }
+
+    let mut evidence_gap: Option<String> = None;
+    if status != "fail" {
+        if witness_count == 0 {
+            status = "missing_evidence";
+            evidence_gap = Some("no witness signatures".into());
+            first_divergence = Some(serde_json::json!({
+                "error_code": "missing_witness",
+                "checkpoint_id": checkpoint_id,
+            }));
+        } else if verified == 0 || missing_key > 0 {
+            status = "missing_evidence";
+            evidence_gap = Some(format!(
+                "verified {verified}/{witness_count} witness signatures; missing_key {missing_key}"
+            ));
+            if first_divergence.is_none() {
+                first_divergence = Some(serde_json::json!({
+                    "error_code": "missing_checkpoint_witness_key",
+                    "checkpoint_id": checkpoint_id,
+                }));
+            }
+        }
+    }
+
+    let mut output = serde_json::json!({
+        "checkpoint_id": checkpoint_id,
+        "status": status,
+        "computed_digest": computed.to_hex(),
+        "declared_digest": declared.to_hex(),
+        "witness_count": witness_count,
+        "verified": verified,
+        "missing_key": missing_key,
+    });
+    if let Some(divergence) = first_divergence {
+        output["first_divergence"] = divergence;
+    }
+    if let Some(gap) = evidence_gap {
+        output["evidence_gap"] = serde_json::Value::String(gap);
+    }
+    println!("{output}");
+    if status != "pass" {
+        return Err(format!("checkpoint verification did not pass: {status}"));
+    }
+    Ok(())
 }
 
 fn main() {
@@ -53,198 +457,26 @@ fn main() {
         usage();
         std::process::exit(2);
     }
-    let command = args[0].as_str();
-    let subcommand = args.get(1).map(String::as_str).unwrap_or("");
-    let result: Result<(), Box<dyn std::error::Error>> = match (command, subcommand) {
-        ("audit", "verify") => {
-            let path = value_of(&args, "--store").unwrap_or_default();
-            let input = match std::fs::read_to_string(&path) {
-                Ok(v) => v,
-                Err(e) => {
-                    eprintln!("cannot read {path}: {e}");
-                    std::process::exit(1);
-                }
-            };
-            let keys = BTreeMap::new();
-            let lines: Vec<String> = input.lines().map(String::from).collect();
-            let policy = load_policy(&args);
-            let options = VerifyOptions {
-                from: StreamVersion::ZERO,
-                to: None,
-                public_keys: &keys,
-                policy: policy.as_ref(),
-                tenant: None,
-            };
-            match verify_jsonl(&lines, &options) {
-                Ok(reports) => {
-                    print_reports(&reports);
-                    if reports
-                        .iter()
-                        .any(|r| r.status != agentrsi_audit::AuditStatus::Pass)
-                    {
-                        std::process::exit(1);
-                    }
-                }
-                Err(e) => {
-                    eprintln!("audit error: {e}");
-                    std::process::exit(1);
-                }
-            }
-            Ok(())
-        }
-        ("audit", "replay") => {
-            let stream = value_of(&args, "--stream").unwrap_or_default();
-            let envelopes = parse_envelopes(&read_stdin());
-            let keys = BTreeMap::new();
-            let stream_envelopes: Vec<EventEnvelope> = envelopes
-                .into_iter()
-                .filter(|e| e.content.stream_id.as_str() == stream)
-                .collect();
-            let from = stream_envelopes
-                .iter()
-                .map(|e| e.content.stream_version)
-                .min()
-                .unwrap_or(StreamVersion::ZERO);
-            let to = stream_envelopes
-                .iter()
-                .map(|e| e.content.stream_version)
-                .max();
-            let policy = load_policy(&args);
-            let options = VerifyOptions {
-                from,
-                to,
-                public_keys: &keys,
-                policy: policy.as_ref(),
-                tenant: None,
-            };
-            let stream_id = StreamId::from_verified(&stream);
-            let report =
-                verify_stream(&stream_id, &stream_envelopes, &options).unwrap_or_else(|e| {
-                    eprintln!("replay error: {e}");
-                    std::process::exit(1);
-                });
-            print_reports(std::slice::from_ref(&report));
-            if report.status != agentrsi_audit::AuditStatus::Pass {
-                std::process::exit(1);
-            }
-            Ok(())
-        }
-        ("audit", "explain") => {
-            let event_id = value_of(&args, "--event").unwrap_or_default();
-            let envelopes = parse_envelopes(&read_stdin());
-            match envelopes
-                .iter()
-                .find(|e| e.content.event_id.as_str() == event_id)
-            {
-                Some(event) => {
-                    let json = serde_json::to_string_pretty(event).unwrap_or_default();
-                    println!("{json}");
-                    Ok(())
-                }
-                None => {
-                    eprintln!("event {event_id} not found");
-                    std::process::exit(1);
-                }
-            }
-        }
-        ("audit", "export-proof") => {
-            let stream = value_of(&args, "--stream").unwrap_or_default();
-            let envelopes = parse_envelopes(&read_stdin());
-            let hashes: Vec<String> = envelopes
-                .iter()
-                .filter(|e| e.content.stream_id.as_str() == stream)
-                .map(|e| e.hash.to_hex())
-                .collect();
-            println!(
-                "{}",
-                serde_json::json!({ "stream": stream, "event_hashes": hashes })
-            );
-            Ok(())
-        }
-        ("audit", "diff") => {
-            let stream = value_of(&args, "--stream").unwrap_or_default();
-            let snapshot_path = value_of(&args, "--snapshot").unwrap_or_default();
-            let envelopes = parse_envelopes(&read_stdin());
-            let replay_head = envelopes
-                .iter()
-                .rev()
-                .find(|e| e.content.stream_id.as_str() == stream)
-                .map(|e| e.hash.to_hex())
-                .unwrap_or_default();
-            let snapshot: serde_json::Value = match std::fs::read_to_string(&snapshot_path) {
-                Ok(v) => serde_json::from_str(&v).unwrap_or(serde_json::Value::Null),
-                Err(_) => serde_json::Value::Null,
-            };
-            let snapshot_head = snapshot["head_hash"].as_str().unwrap_or("").to_string();
-            let consistent = snapshot_head.is_empty() || snapshot_head == replay_head;
-            println!(
-                "{}",
-                serde_json::json!({
-                    "stream": stream,
-                    "replay_head": replay_head,
-                    "snapshot_head": snapshot_head,
-                    "consistent": consistent,
-                })
-            );
-            if !consistent {
-                std::process::exit(1);
-            }
-            Ok(())
-        }
-        ("audit", "verify-checkpoint") => {
-            let path = value_of(&args, "--checkpoint").unwrap_or_default();
-            let text = match std::fs::read_to_string(&path) {
-                Ok(v) => v,
-                Err(e) => {
-                    eprintln!("cannot read {path}: {e}");
-                    std::process::exit(1);
-                }
-            };
-            let checkpoint: serde_json::Value = match serde_json::from_str(&text) {
-                Ok(v) => v,
-                Err(e) => {
-                    eprintln!("invalid checkpoint JSON: {e}");
-                    std::process::exit(1);
-                }
-            };
-            let heads: Vec<(String, u64, agentrsi_types::Hash256)> =
-                serde_json::from_value(checkpoint["stream_heads"].clone()).unwrap_or_default();
-            let computed = agentrsi_evolution::checkpoint_digest(&heads).unwrap_or_default();
-            let declared = checkpoint["digest"].as_str().unwrap_or("");
-            let witness_count = checkpoint["witness_signatures"]
-                .as_array()
-                .map_or(0, Vec::len);
-            let status = if witness_count == 0 {
-                "missing_evidence"
-            } else if computed.to_hex() == declared {
-                "pass"
-            } else {
-                "fail"
-            };
-            println!(
-                "{}",
-                serde_json::json!({
-                    "status": status,
-                    "computed_digest": computed.to_hex(),
-                    "declared_digest": declared,
-                    "witness_count": witness_count,
-                })
-            );
-            if status != "pass" {
-                std::process::exit(1);
-            }
-            Ok(())
-        }
-        _ => {
-            usage();
-            std::process::exit(2);
-        }
-    };
-    if let Err(e) = result {
-        eprintln!("error: {e}");
+    let known = matches!(
+        (
+            args[0].as_str(),
+            args.get(1).map(String::as_str).unwrap_or("")
+        ),
+        ("audit", "verify")
+            | ("audit", "replay")
+            | ("audit", "explain")
+            | ("audit", "export-proof")
+            | ("audit", "diff")
+            | ("audit", "verify-checkpoint")
+    );
+    if !known {
+        usage();
+        std::process::exit(2);
+    }
+    if let Err(error) = run(&args) {
+        eprintln!("error: {error}");
         std::process::exit(1);
     }
-    let _ = io::stdout().flush();
 }
 
 fn value_of(args: &[String], key: &str) -> Option<String> {
@@ -256,7 +488,9 @@ fn value_of(args: &[String], key: &str) -> Option<String> {
 
 fn print_reports(reports: &[AuditReport]) {
     for report in reports {
-        let json = serde_json::to_string(report).unwrap_or_default();
-        println!("{json}");
+        match serde_json::to_string(report) {
+            Ok(json) => println!("{json}"),
+            Err(e) => eprintln!("report serialization error: {e}"),
+        }
     }
 }

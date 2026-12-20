@@ -8,8 +8,35 @@ use thiserror::Error;
 pub enum ProjectionError {
     #[error("unsupported event schema")]
     UnsupportedSchema,
+    #[error("invalid transition {from} -> {to}")]
+    InvalidTransition { from: String, to: String },
+    #[error("event version gap: expected {expected}, got {actual}")]
+    VersionGap {
+        expected: StreamVersion,
+        actual: StreamVersion,
+    },
     #[error("projection error: {0}")]
     Other(String),
+}
+
+fn transition_allowed(from: &str, to: &str) -> bool {
+    matches!(
+        (from, to),
+        ("open", "assigned" | "in_progress")
+            | ("assigned", "in_progress")
+            | ("in_progress", "in_progress" | "submitted")
+            | ("submitted", "validated" | "rejected")
+            | ("rejected", "in_progress")
+    )
+}
+
+fn close_outcome_allowed(from: &str, outcome: &str) -> bool {
+    match outcome {
+        "accepted" | "completed" => from == "validated",
+        "rejected" => from == "rejected",
+        "cancelled" => from != "closed",
+        _ => false,
+    }
 }
 
 pub trait Projection {
@@ -33,37 +60,76 @@ pub struct TaskProjection {
 
 impl TaskProjection {
     pub fn apply_payload(&mut self, payload: &EventPayload) -> Result<(), ProjectionError> {
-        match payload {
-            EventPayload::TaskCreated(v) => {
-                self.status = "open".into();
+        let target = match payload {
+            EventPayload::TaskCreated(_) => {
+                if self.version != StreamVersion::ZERO || !self.status.is_empty() {
+                    return Err(ProjectionError::InvalidTransition {
+                        from: self.status.clone(),
+                        to: "open".into(),
+                    });
+                }
                 self.holder = None;
-                let _ = v;
+                "open"
             }
             EventPayload::TaskAssigned(v) => {
-                self.status = "assigned".into();
+                if !transition_allowed(&self.status, "assigned") {
+                    return Err(ProjectionError::InvalidTransition {
+                        from: self.status.clone(),
+                        to: "assigned".into(),
+                    });
+                }
                 self.holder = Some(v.agent_did.clone());
+                "assigned"
             }
             EventPayload::TaskClaimed(v) => {
-                self.status = "in_progress".into();
+                if !transition_allowed(&self.status, "in_progress") {
+                    return Err(ProjectionError::InvalidTransition {
+                        from: self.status.clone(),
+                        to: "in_progress".into(),
+                    });
+                }
                 self.holder = Some(v.agent_did.clone());
+                if self.status == "rejected" {
+                    self.rework_loops += 1;
+                }
+                "in_progress"
             }
             EventPayload::TaskSubmitted(v) => {
-                self.status = "submitted".into();
+                if !transition_allowed(&self.status, "submitted") {
+                    return Err(ProjectionError::InvalidTransition {
+                        from: self.status.clone(),
+                        to: "submitted".into(),
+                    });
+                }
                 self.result_ref = Some(v.result_ref.clone());
+                "submitted"
             }
             EventPayload::TaskValidated(v) => {
-                self.status = if v.accepted { "validated" } else { "rejected" }.into();
+                let target = if v.accepted { "validated" } else { "rejected" };
+                if !transition_allowed(&self.status, target) {
+                    return Err(ProjectionError::InvalidTransition {
+                        from: self.status.clone(),
+                        to: target.into(),
+                    });
+                }
                 if !v.accepted {
                     self.holder = None;
                 }
-                self.rework_loops += usize::from(!v.accepted);
+                target
             }
-            EventPayload::TaskClosed(_) => {
-                self.status = "closed".into();
+            EventPayload::TaskClosed(v) => {
+                if !close_outcome_allowed(&self.status, &v.outcome) {
+                    return Err(ProjectionError::InvalidTransition {
+                        from: self.status.clone(),
+                        to: format!("closed({})", v.outcome),
+                    });
+                }
                 self.holder = None;
+                "closed"
             }
             _ => return Err(ProjectionError::UnsupportedSchema),
-        }
+        };
+        self.status = target.into();
         self.version = self.version.next();
         Ok(())
     }
@@ -77,6 +143,16 @@ impl TaskProjection {
             ..Default::default()
         };
         for event in events {
+            if &event.content.stream_id != stream_id {
+                return Err(ProjectionError::Other("event stream mismatch".into()));
+            }
+            let expected = state.version.next();
+            if event.stream_version() != expected {
+                return Err(ProjectionError::VersionGap {
+                    expected,
+                    actual: event.stream_version(),
+                });
+            }
             state.apply_payload(&event.content.payload)?;
             state.head_hash = event.hash;
         }

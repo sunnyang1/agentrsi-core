@@ -19,3 +19,6 @@ serde = { workspace = true }
 
 agentrsi-evolution = { workspace = true }
 agentrsi-crypto = { workspace = true }
+
+[dev-dependencies]
+ed25519-dalek = { workspace = true }

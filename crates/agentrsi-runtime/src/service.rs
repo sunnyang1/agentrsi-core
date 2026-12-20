@@ -49,7 +49,8 @@ impl<'a, S: EventStore> KernelService<'a, S> {
         usage: &UsageCounters,
     ) -> Result<AppendReceipt, ServiceError>
     where
-        A: Aggregate<Event = EventPayload>,
+        A: Aggregate<Event = EventPayload> + Clone,
+        A::Command: serde::Serialize,
     {
         if context.actor.as_str().is_empty() {
             return Err(ServiceError::Unauthenticated);

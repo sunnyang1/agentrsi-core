@@ -71,18 +71,25 @@ mod decision_tests {
                 "closed" => TaskStatus::Closed,
                 other => panic!("unknown status {other}"),
             };
+            let actor = ActorId::from_verified(row["actor"].as_str().unwrap());
+            let is_create = payload.event_type() == "task.created";
             let ctx = HandoffContext {
                 task_id: StreamId::task("diff"),
                 event_type: payload.event_type(),
-                actor: ActorId::from_verified(row["actor"].as_str().unwrap()),
+                actor: actor.clone(),
                 payload: &payload,
                 current_status: status,
+                current_version: if is_create {
+                    StreamVersion::ZERO
+                } else {
+                    StreamVersion(1)
+                },
                 prior_events: vec![],
                 holder: None,
                 prior_rework_loops: None,
-                known_capabilities: vec![],
-                known_parents: vec![],
-                active_actors: vec![],
+                known_capabilities: Some(vec![]),
+                known_parents: Some(vec![]),
+                active_actors: Some(vec![actor]),
                 resource_state: None,
             };
             let verdict = GateKeeper::new(&anchor).validate(&ctx);

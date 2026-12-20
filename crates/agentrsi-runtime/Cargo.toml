@@ -8,6 +8,7 @@ rust-version.workspace = true
 [dependencies]
 agentrsi-types = { workspace = true }
 agentrsi-engine = { workspace = true }
+agentrsi-governance = { workspace = true }
 agentrsi-store = { workspace = true }
 agentrsi-codec = { workspace = true }
 agentrsi-crypto = { workspace = true }

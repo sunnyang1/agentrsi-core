@@ -3,13 +3,14 @@
 //! streams, count_rework_loops, and versioned anchor specs.
 
 use agentrsi_crypto::sha256;
-use agentrsi_engine::{finalize_decision, Aggregate};
+use agentrsi_engine::{finalize_decision, rejection_decision_hash, Aggregate};
 use agentrsi_types::{
     ActorId, ApplyError, AuditRecord, AuditRecordKind, CommandContext, Confidence, Decision,
     DecisionOutcome, EventId, EventPayload, GateId, GateVerdict, Hash256, OutboxIntent, PolicyRef,
     PolicySnapshot, Rejection, RejectionCode, ResourceRef, StreamId, StreamVersion, TaskAssignedV1,
     TaskClaimedV1, TaskClosedV1, TaskCreatedV1, TaskSubmittedV1, TaskValidatedV1,
 };
+pub use agentrsi_types::{ResourceError, ResourceState};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -73,6 +74,17 @@ pub fn event_to_status(payload: &EventPayload) -> Option<TaskStatus> {
         }),
         EventPayload::TaskClosed(_) => Some(TaskStatus::Closed),
         _ => None,
+    }
+}
+
+/// Outcome-specific closing table (ADR-011 §5). Shared by decide and is
+/// re-implemented independently by fold / projection / auditor tests.
+pub fn close_outcome_allowed(status: TaskStatus, outcome: &str) -> bool {
+    match outcome {
+        "accepted" | "completed" => status == TaskStatus::Validated,
+        "rejected" => status == TaskStatus::Rejected,
+        "cancelled" => status != TaskStatus::Closed,
+        _ => false,
     }
 }
 
@@ -186,76 +198,6 @@ impl AnchorSpec {
 }
 
 // ---------------------------------------------------------------------------
-// Resource state — authoritative state derived from resource:<id> stream
-// ---------------------------------------------------------------------------
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct ResourceState {
-    pub resource_id: String,
-    pub holder: Option<ActorId>,
-    pub task_id: Option<StreamId>,
-    pub version: StreamVersion,
-    pub head_hash: Hash256,
-    pub contention_count: u64,
-}
-
-#[derive(Debug, Error, Clone, PartialEq, Eq)]
-pub enum ResourceError {
-    #[error("resource {resource} held by {holder} on {task}")]
-    Conflict {
-        resource: String,
-        holder: String,
-        task: String,
-    },
-}
-
-impl ResourceState {
-    pub fn new(resource_id: impl Into<String>) -> Self {
-        Self {
-            resource_id: resource_id.into(),
-            ..Default::default()
-        }
-    }
-
-    /// Idempotent acquire: same (holder, task) succeeds; different holder
-    /// conflicts. Pure: returns the next state.
-    pub fn acquire(&self, holder: ActorId, task_id: StreamId) -> Result<Self, ResourceError> {
-        if let (Some(current_holder), Some(current_task)) = (&self.holder, &self.task_id) {
-            if *current_holder == holder && *current_task == task_id {
-                return Ok(self.clone());
-            }
-            return Err(ResourceError::Conflict {
-                resource: self.resource_id.clone(),
-                holder: current_holder.to_string(),
-                task: current_task.to_string(),
-            });
-        }
-        let mut next = self.clone();
-        next.holder = Some(holder);
-        next.task_id = Some(task_id);
-        Ok(next)
-    }
-
-    pub fn release(&self, holder: &ActorId) -> Self {
-        let mut next = self.clone();
-        if next.holder.as_ref() == Some(holder) {
-            next.holder = None;
-            next.task_id = None;
-        }
-        next
-    }
-
-    pub fn release_for_task(&self, task_id: &StreamId) -> Self {
-        let mut next = self.clone();
-        if next.task_id.as_ref() == Some(task_id) {
-            next.holder = None;
-            next.task_id = None;
-        }
-        next
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Gate context and fixed-order evaluation
 // ---------------------------------------------------------------------------
 
@@ -266,17 +208,145 @@ pub struct HandoffContext<'a> {
     pub actor: ActorId,
     pub payload: &'a EventPayload,
     pub current_status: TaskStatus,
+    /// Current authoritative stream version (0 = empty stream). Used to
+    /// enforce genesis-only Create.
+    pub current_version: StreamVersion,
     pub prior_events: Vec<EventPayload>,
     /// Prior completed rework loops (Rejected -> InProgress). When supplied,
     /// this is authoritative and `prior_events` is not scanned. `TaskState`
     /// carries the folded count, so `decide` never needs the full history.
-    /// Agent bound by the latest claim; rejection and close clear it.
     pub holder: Option<String>,
     pub prior_rework_loops: Option<usize>,
-    pub known_capabilities: Vec<String>,
-    pub known_parents: Vec<StreamId>,
-    pub active_actors: Vec<ActorId>,
+    /// External registries. `None` means "no evidence supplied" and gates
+    /// fail closed when the command actually needs that evidence.
+    pub known_capabilities: Option<Vec<String>>,
+    pub known_parents: Option<Vec<StreamId>>,
+    pub active_actors: Option<Vec<ActorId>>,
     pub resource_state: Option<ResourceState>,
+}
+
+/// Injected external decision context (ADR-011 §6). Absence is explicit.
+#[derive(Clone, Debug, Default)]
+pub struct GateEnv {
+    pub known_capabilities: Option<Vec<String>>,
+    pub known_parents: Option<Vec<StreamId>>,
+    pub active_actors: Option<Vec<ActorId>>,
+    pub resource_state: Option<ResourceState>,
+}
+
+/// Version of the external decision-context snapshot wire format.
+pub const DECISION_CONTEXT_SCHEMA_VERSION: u32 = 1;
+
+fn deserialize_optional_parents<'de, D>(deserializer: D) -> Result<Option<Vec<StreamId>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Option::<Vec<String>>::deserialize(deserializer)?;
+    Ok(raw.map(|parents| {
+        parents
+            .into_iter()
+            .map(|p| {
+                if p.contains(':') {
+                    StreamId::from_verified(p)
+                } else {
+                    StreamId::task(&p)
+                }
+            })
+            .collect()
+    }))
+}
+
+/// Immutable external gate context supplied to the authoritative decision.
+/// The binding validates `schema_version` and that `policy_revision` matches
+/// the command context and policy snapshot; it never accepts an `allowed`
+/// boolean or other precomputed verdict (ADR-011 §6).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DecisionContextSnapshot {
+    pub schema_version: u32,
+    #[serde(alias = "policy_ref", alias = "policyRef")]
+    pub policy_revision: PolicyRef,
+    #[serde(default, alias = "capabilities")]
+    pub known_capabilities: Option<Vec<String>>,
+    #[serde(
+        default,
+        alias = "known_parent_ids",
+        alias = "parents",
+        deserialize_with = "deserialize_optional_parents"
+    )]
+    pub known_parents: Option<Vec<StreamId>>,
+    #[serde(default, alias = "actors")]
+    pub active_actors: Option<Vec<ActorId>>,
+    #[serde(default)]
+    pub resource_state: Option<ResourceState>,
+    #[serde(default)]
+    pub resource_states: Vec<ResourceState>,
+}
+
+impl DecisionContextSnapshot {
+    pub fn empty(policy_revision: PolicyRef) -> Self {
+        Self {
+            schema_version: DECISION_CONTEXT_SCHEMA_VERSION,
+            policy_revision,
+            known_capabilities: None,
+            known_parents: None,
+            active_actors: None,
+            resource_state: None,
+            resource_states: Vec::new(),
+        }
+    }
+
+    /// Validate structural invariants that do not depend on the store.
+    pub fn validate_for(
+        &self,
+        context: &CommandContext,
+        policy: &PolicySnapshot,
+    ) -> Result<(), String> {
+        if self.schema_version != DECISION_CONTEXT_SCHEMA_VERSION {
+            return Err(format!(
+                "unsupported decision context schema_version {} (expected {})",
+                self.schema_version, DECISION_CONTEXT_SCHEMA_VERSION
+            ));
+        }
+        if self.policy_revision != context.policy_ref {
+            return Err(
+                "decision context policy_revision does not match context.policy_ref".into(),
+            );
+        }
+        if self.policy_revision != policy.policy_ref {
+            return Err("decision context policy_revision does not match policy snapshot".into());
+        }
+        Ok(())
+    }
+
+    /// All resource states carried by the snapshot (singular + list).
+    pub fn resources(&self) -> Vec<ResourceState> {
+        let mut out = Vec::new();
+        if let Some(state) = &self.resource_state {
+            out.push(state.clone());
+        }
+        for state in &self.resource_states {
+            if !out.iter().any(|s| s.resource_id == state.resource_id) {
+                out.push(state.clone());
+            }
+        }
+        out
+    }
+
+    /// Build the gate environment selecting the evidence for `resource_id`.
+    /// A snapshot for a different resource is never substituted.
+    pub fn gate_env_for(&self, resource_id: Option<&str>) -> GateEnv {
+        let resources = self.resources();
+        let resource_state = match resource_id {
+            Some(id) => resources.into_iter().find(|s| s.resource_id == id),
+            None => resources.into_iter().next(),
+        };
+        GateEnv {
+            known_capabilities: self.known_capabilities.clone(),
+            known_parents: self.known_parents.clone(),
+            active_actors: self.active_actors.clone(),
+            resource_state,
+        }
+    }
 }
 
 pub struct GateKeeper<'a> {
@@ -356,9 +426,19 @@ impl<'a> GateKeeper<'a> {
             EventPayload::TaskCreated(v) => v.required_capabilities.as_slice(),
             _ => &[],
         };
+        if caps.is_empty() {
+            return GateVerdict::pass(GateId::Vocabulary, "no capability requirement");
+        }
+        let Some(known) = &ctx.known_capabilities else {
+            return GateVerdict::block(
+                GateId::Vocabulary,
+                RejectionCode::UnknownCapability,
+                "capability registry unavailable: refusing unverified required_capabilities",
+            );
+        };
         let unknown = caps
             .iter()
-            .filter(|c| !ctx.known_capabilities.contains(c))
+            .filter(|c| !known.contains(c))
             .cloned()
             .collect::<Vec<_>>();
         if unknown.is_empty() {
@@ -375,7 +455,16 @@ impl<'a> GateKeeper<'a> {
     fn state_machine(&self, ctx: &HandoffContext<'_>) -> GateVerdict {
         let target = match ctx.payload {
             EventPayload::TaskCreated(_) => {
-                return GateVerdict::pass(GateId::StateMachine, "genesis")
+                if ctx.current_version == StreamVersion::ZERO
+                    && ctx.current_status == TaskStatus::Open
+                {
+                    return GateVerdict::pass(GateId::StateMachine, "genesis");
+                }
+                return GateVerdict::block(
+                    GateId::StateMachine,
+                    RejectionCode::InvalidTransition,
+                    "task already exists: TaskCreated is genesis-only (stream version 1)",
+                );
             }
             EventPayload::TaskAssigned(_) => TaskStatus::Assigned,
             EventPayload::TaskClaimed(_) => TaskStatus::InProgress,
@@ -388,15 +477,17 @@ impl<'a> GateKeeper<'a> {
                 }
             }
             EventPayload::TaskClosed(v) => {
-                let permitted = ctx.current_status.can_transition_to(TaskStatus::Closed)
-                    || (v.outcome == "cancelled" && ctx.current_status != TaskStatus::Closed);
-                return if permitted {
+                return if close_outcome_allowed(ctx.current_status, &v.outcome) {
                     GateVerdict::pass(GateId::StateMachine, "transition permitted")
                 } else {
                     GateVerdict::block(
                         GateId::StateMachine,
                         RejectionCode::InvalidTransition,
-                        format!("{} -> closed", ctx.current_status.as_str()),
+                        format!(
+                            "{} -> closed ({}) not permitted",
+                            ctx.current_status.as_str(),
+                            v.outcome
+                        ),
                     )
                 };
             }
@@ -443,11 +534,18 @@ impl<'a> GateKeeper<'a> {
         if !self.anchor.enforce_identity {
             return GateVerdict::pass(GateId::Identity, "identity gate disabled");
         }
-        if ctx.active_actors.is_empty() {
-            // No registry attached: gate degenerates to pass (Python semantics).
-            return GateVerdict::pass(GateId::Identity, "no registry: gate degenerates");
+        if !is_did(&ctx.actor) {
+            // System roles authenticate at the API layer, not the agent registry.
+            return GateVerdict::pass(GateId::Identity, "system role");
         }
-        if is_did(&ctx.actor) && !ctx.active_actors.contains(&ctx.actor) {
+        let Some(active) = &ctx.active_actors else {
+            return GateVerdict::block(
+                GateId::Identity,
+                RejectionCode::IdentityNotActive,
+                format!("identity registry unavailable for actor {}", ctx.actor),
+            );
+        };
+        if !active.contains(&ctx.actor) {
             return GateVerdict::block(
                 GateId::Identity,
                 RejectionCode::IdentityNotActive,
@@ -468,15 +566,27 @@ impl<'a> GateKeeper<'a> {
         match parent {
             None => GateVerdict::pass(GateId::Lineage, "no parent"),
             Some(p) => {
-                let stream = StreamId::task(p);
-                if ctx.known_parents.contains(&stream) {
-                    GateVerdict::pass(GateId::Lineage, "parent verified")
+                // Python task ids already carry their stream prefix
+                // (`task:<id>`); accept both bare ids and full stream ids.
+                let stream = if p.starts_with("task:") {
+                    StreamId::from_verified(p.clone())
                 } else {
-                    GateVerdict::block(
+                    StreamId::task(p)
+                };
+                match &ctx.known_parents {
+                    None => GateVerdict::block(
+                        GateId::Lineage,
+                        RejectionCode::ParentNotFound,
+                        format!("lineage registry unavailable for parent_task_id {p}"),
+                    ),
+                    Some(parents) if parents.contains(&stream) => {
+                        GateVerdict::pass(GateId::Lineage, "parent verified")
+                    }
+                    Some(_) => GateVerdict::block(
                         GateId::Lineage,
                         RejectionCode::ParentNotFound,
                         format!("parent_task_id {p} does not exist"),
-                    )
+                    ),
                 }
             }
         }
@@ -533,10 +643,41 @@ impl<'a> GateKeeper<'a> {
         {
             return GateVerdict::pass(GateId::Resource, "exclusive object: lock-free");
         }
+        let claim_ref = match ctx.payload {
+            EventPayload::TaskClaimed(v) => v.resource.as_ref(),
+            _ => None,
+        };
         match &ctx.resource_state {
-            None => GateVerdict::pass(GateId::Resource, "no resource state supplied"),
+            None => GateVerdict::block(
+                GateId::Resource,
+                RejectionCode::ResourceConflict,
+                format!("shared resource {resource_id} evidence unavailable"),
+            ),
+            Some(state) if state.resource_id != *resource_id => GateVerdict::block(
+                GateId::Resource,
+                RejectionCode::ResourceConflict,
+                format!(
+                    "resource evidence is for {} not {resource_id}",
+                    state.resource_id
+                ),
+            ),
+            Some(state)
+                if claim_ref.is_some_and(|r| {
+                    r.resource_stream_version != state.version
+                        || r.resource_head_hash != state.head_hash
+                }) =>
+            {
+                GateVerdict::block(
+                    GateId::Resource,
+                    RejectionCode::ResourceConflict,
+                    format!(
+                        "stale resource reference for {resource_id}: expected v{}/{}",
+                        state.version, state.head_hash
+                    ),
+                )
+            }
             Some(state) => match state.acquire(ctx.actor.clone(), ctx.task_id.clone()) {
-                Ok(_) => GateVerdict::pass(GateId::Resource, "shared object lock acquired"),
+                Ok(_) => GateVerdict::pass(GateId::Resource, "shared object lock granted"),
                 Err(e) => GateVerdict::block(
                     GateId::Resource,
                     RejectionCode::ResourceConflict,
@@ -631,17 +772,16 @@ pub enum TaskApplyError {
     Semantic(String),
 }
 
-impl Aggregate for TaskState {
-    type Command = TaskCommand;
-    type Event = EventPayload;
-    type Rejection = Rejection;
-    type ApplyError = ApplyError;
-
-    fn decide(
+impl TaskState {
+    /// Authoritative decide with an injected external context snapshot.
+    /// `Aggregate::decide` uses an empty `GateEnv` (fail-closed for gates
+    /// that actually need missing evidence).
+    pub fn decide_with_env(
         &self,
         command: TaskCommand,
         context: &CommandContext,
         policy: &PolicySnapshot,
+        env: &GateEnv,
     ) -> DecisionOutcome<EventPayload> {
         let anchor: AnchorSpec = match serde_json::from_value(policy.rules.clone()) {
             Ok(a) => a,
@@ -659,37 +799,57 @@ impl Aggregate for TaskState {
             actor: context.actor.clone(),
             payload: &payload,
             current_status: self.status,
+            current_version: self.version,
             prior_events: vec![],
             holder: self.holder.clone(),
             prior_rework_loops: Some(self.rework_loops),
-            known_capabilities: vec![],
-            known_parents: vec![],
-            active_actors: vec![],
-            resource_state: None,
+            known_capabilities: env.known_capabilities.clone(),
+            known_parents: env.known_parents.clone(),
+            active_actors: env.active_actors.clone(),
+            resource_state: env.resource_state.clone(),
         };
         let verdict = GateKeeper::new(&anchor).validate(&ctx);
         if !verdict.allowed {
+            let code_label = format!("{:?}", verdict.code);
+            let detail_label = verdict.detail.clone();
+            let reason = Rejection::new(verdict.code, verdict.detail);
+            let decision_hash = match rejection_decision_hash(
+                &self.stream_id,
+                context,
+                &policy.policy_ref,
+                &reason,
+            ) {
+                Ok(hash) => hash,
+                Err(e) => {
+                    // Never degrade to a zero commitment; the runtime's
+                    // commit path recomputes and rejects persistable errors.
+                    let mut input = Vec::from(b"AgentRSI/rejection-hash-error/v1\0".as_slice());
+                    input.extend_from_slice(e.to_string().as_bytes());
+                    sha256(&input)
+                }
+            };
             let audit = AuditRecord {
                 audit_id: EventId::from_verified(format!("audit-{}", context.command_id)),
                 engine_id: "governance".into(),
                 kind: AuditRecordKind::RejectedAttempt,
                 command_hash: context.request_hash,
-                decision_hash: Hash256::ZERO,
+                decision_hash,
                 stream_id: self.stream_id.clone(),
                 expected_version: context.expected_version,
                 policy_ref: Some(policy.policy_ref.clone()),
+                recorded_at: context.supplied_timestamp.clone(),
                 detail: serde_json::json!({
                     "gate": verdict.gate.as_str(),
-                    "code": format!("{:?}", verdict.code),
-                    "detail": verdict.detail,
+                    "code": code_label,
+                    "detail": detail_label,
                 }),
             };
             return DecisionOutcome::Rejected {
-                reason: Rejection::new(verdict.code, verdict.detail),
+                reason,
                 audit: Some(audit),
             };
         }
-        let mut decision = Decision {
+        let decision = Decision {
             expected_version: context.expected_version,
             events: vec![payload],
             audit_records: vec![],
@@ -700,25 +860,49 @@ impl Aggregate for TaskState {
             }],
             decision_hash: Hash256::ZERO,
         };
-        decision = finalize_decision(decision);
-        DecisionOutcome::Accepted(decision)
+        match finalize_decision(decision) {
+            Ok(decision) => DecisionOutcome::Accepted(decision),
+            Err(e) => DecisionOutcome::Rejected {
+                reason: Rejection::new(RejectionCode::PolicyViolation, e.to_string()),
+                audit: None,
+            },
+        }
+    }
+}
+
+impl Aggregate for TaskState {
+    type Command = TaskCommand;
+    type Event = EventPayload;
+    type Rejection = Rejection;
+    type ApplyError = ApplyError;
+
+    fn decide(
+        &self,
+        command: TaskCommand,
+        context: &CommandContext,
+        policy: &PolicySnapshot,
+    ) -> DecisionOutcome<EventPayload> {
+        self.decide_with_env(command, context, policy, &GateEnv::default())
     }
 
     fn fold(&self, event: &EventPayload) -> Result<Self, ApplyError> {
         let mut next = self.clone();
         if let Some(status) = event_to_status(event) {
-            if status != TaskStatus::InProgress
-                || self.status == TaskStatus::InProgress
-                || self.status.can_transition_to(status)
-            {
-                next.status = status;
-            } else {
+            let allowed = match event {
+                EventPayload::TaskCreated(_) => {
+                    self.version == StreamVersion::ZERO && self.status == TaskStatus::Open
+                }
+                EventPayload::TaskClosed(v) => close_outcome_allowed(self.status, &v.outcome),
+                _ => self.status.can_transition_to(status),
+            };
+            if !allowed {
                 return Err(ApplyError::Semantic(format!(
                     "invalid transition {} -> {}",
                     self.status.as_str(),
                     status.as_str()
                 )));
             }
+            next.status = status;
         }
         match event {
             EventPayload::TaskCreated(v) => {
@@ -910,10 +1094,17 @@ mod tests {
             stream_id: StreamId::task("t1"),
             ..TaskState::default()
         };
+        let env = |state: &mut TaskState, actor: &str| GateEnv {
+            known_capabilities: Some(vec![]),
+            known_parents: Some(vec![]),
+            active_actors: Some(vec![ActorId::from_verified(actor)]),
+            resource_state: Some(ResourceState::new(format!("res:{}", state.stream_id))),
+        };
         let accept = |state: &mut TaskState, command: TaskCommand, actor: &str| {
             let mut ctx = base_ctx(actor);
             ctx.expected_version = state.version;
-            match state.decide(command, &ctx, &policy) {
+            let env = env(state, actor);
+            match state.decide_with_env(command, &ctx, &policy, &env) {
                 DecisionOutcome::Accepted(d) => {
                     for payload in &d.events {
                         *state = state.fold(payload).expect("fold");
@@ -969,7 +1160,8 @@ mod tests {
         assert!(accept(&mut state, submit(), "did:key:worker"));
         let mut ctx = base_ctx("did:key:validator");
         ctx.expected_version = state.version;
-        let outcome = state.decide(reject(), &ctx, &policy);
+        let env = env(&mut state, "did:key:validator");
+        let outcome = state.decide_with_env(reject(), &ctx, &policy, &env);
         match outcome {
             DecisionOutcome::Rejected { reason, .. } => {
                 assert_eq!(reason.code, RejectionCode::ReworkThreshold);

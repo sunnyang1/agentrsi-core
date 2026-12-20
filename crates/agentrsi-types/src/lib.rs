@@ -362,9 +362,76 @@ pub struct ResourceRef {
     pub resource_head_hash: Hash256,
 }
 
-// ---------------------------------------------------------------------------
-// Command context
-// ---------------------------------------------------------------------------
+/// Authoritative shared-resource state derived from the resource stream /
+/// store. `version` and `head_hash` bind a decision to one observed state.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ResourceState {
+    pub resource_id: String,
+    pub holder: Option<ActorId>,
+    pub task_id: Option<StreamId>,
+    pub version: StreamVersion,
+    pub head_hash: Hash256,
+    pub contention_count: u64,
+}
+
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+pub enum ResourceError {
+    #[error("resource {resource} held by {holder} on {task}")]
+    Conflict {
+        resource: String,
+        holder: String,
+        task: String,
+    },
+}
+
+impl ResourceState {
+    pub fn new(resource_id: impl Into<String>) -> Self {
+        Self {
+            resource_id: resource_id.into(),
+            ..Default::default()
+        }
+    }
+
+    /// Idempotent acquire: same (holder, task) succeeds; different holder
+    /// conflicts.
+    pub fn acquire(&self, holder: ActorId, task_id: StreamId) -> Result<Self, ResourceError> {
+        if let (Some(current_holder), Some(current_task)) = (&self.holder, &self.task_id) {
+            if *current_holder == holder && *current_task == task_id {
+                return Ok(self.clone());
+            }
+            return Err(ResourceError::Conflict {
+                resource: self.resource_id.clone(),
+                holder: current_holder.to_string(),
+                task: current_task.to_string(),
+            });
+        }
+        let mut next = self.clone();
+        next.holder = Some(holder);
+        next.task_id = Some(task_id);
+        next.version = self.version.next();
+        Ok(next)
+    }
+
+    pub fn release(&self, holder: &ActorId) -> Self {
+        let mut next = self.clone();
+        if next.holder.as_ref() == Some(holder) {
+            next.holder = None;
+            next.task_id = None;
+            next.version = self.version.next();
+        }
+        next
+    }
+
+    pub fn release_for_task(&self, task_id: &StreamId) -> Self {
+        let mut next = self.clone();
+        if next.task_id.as_ref() == Some(task_id) {
+            next.holder = None;
+            next.task_id = None;
+            next.version = self.version.next();
+        }
+        next
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommandContext {
@@ -746,6 +813,25 @@ pub enum RejectionCode {
     PolicyViolation,
 }
 
+/// Recorded result of a command (accepted or rejected). Rejected commands
+/// keep a receipt so retries return the same decision.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommandOutcome {
+    #[default]
+    Accepted,
+    Rejected,
+}
+
+impl CommandOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Accepted => "accepted",
+            Self::Rejected => "rejected",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rejection {
     pub code: RejectionCode,
@@ -831,6 +917,8 @@ pub struct AuditRecord {
     pub stream_id: StreamId,
     pub expected_version: StreamVersion,
     pub policy_ref: Option<PolicyRef>,
+    #[serde(default)]
+    pub recorded_at: String,
     pub detail: serde_json::Value,
 }
 
@@ -851,6 +939,7 @@ pub struct Decision<E> {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[allow(clippy::large_enum_variant)]
 pub enum DecisionOutcome<E> {
     Accepted(Decision<E>),
     Rejected {
@@ -888,15 +977,49 @@ pub struct AppendRequest {
     pub events: Vec<EventEnvelope>,
     pub audit_records: Vec<AuditRecord>,
     pub outbox: Vec<OutboxMessage>,
+    // --- command receipt / evidence (ADR-011) ---
+    #[serde(default)]
+    pub tenant: TenantId,
+    #[serde(default)]
+    pub actor: ActorId,
+    #[serde(default)]
+    pub policy_ref: Option<PolicyRef>,
+    #[serde(default)]
+    pub outcome: CommandOutcome,
+    #[serde(default)]
+    pub decision_hash: Hash256,
+    #[serde(default)]
+    pub rejection: Option<Rejection>,
+    #[serde(default)]
+    pub recorded_at: String,
+    #[serde(default)]
+    pub decision_evidence: Option<serde_json::Value>,
+    #[serde(default)]
+    pub resource_updates: Vec<ResourceState>,
 }
 
+/// Complete command processing record returned by `EventStore::append`.
+/// It is the receipt *and* the replayable record (ADR-011 §1-3).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppendReceipt {
     pub stream_id: StreamId,
+    /// Final version of the stream after this command.
     pub version: StreamVersion,
+    /// Head hash at the time this command committed.
     pub head_hash: Hash256,
     pub command_id: CommandId,
     pub replay_from_cache: bool,
+    pub tenant: TenantId,
+    pub actor: ActorId,
+    pub request_hash: Hash256,
+    pub policy_ref: Option<PolicyRef>,
+    pub outcome: CommandOutcome,
+    pub decision_hash: Hash256,
+    pub rejection: Option<Rejection>,
+    /// Inclusive (first, last) stream versions of events produced by this
+    /// command; `None` for rejected commands.
+    pub event_range: Option<(StreamVersion, StreamVersion)>,
+    pub recorded_at: String,
 }
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -914,6 +1037,8 @@ pub enum AppendError {
     UnsupportedSchema,
     #[error("storage unavailable")]
     StorageUnavailable,
+    #[error("record id collision: {0}")]
+    Conflict(String),
     #[error("{0}")]
     Other(String),
 }

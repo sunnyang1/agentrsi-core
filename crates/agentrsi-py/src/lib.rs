@@ -2,42 +2,46 @@
 // PyO3's #[pyfunction] macro expands into an inferred conversion that clippy
 // flags as redundant; this is generated code, not a hand-written conversion.
 #![allow(clippy::useless_conversion)]
-//! PyO3 migration binding (ADR-010). Exposes JSON functions only.
-//! This is a migration interface for pytest / differential testing, not a
-//! permanent hot path; no governance logic lives here.
+//! PyO3 binding (ADR-010/ADR-011). Exposes JSON functions only.
+//! No governance logic lives here: decisions, receipts and evidence are
+//! produced by the Rust kernel, runtime and atomic stores.
 
-use std::fs::OpenOptions;
-use std::io::Write;
+use std::path::Path;
 use std::sync::Mutex;
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
-use agentrsi_audit::{verify_jsonl, AuditReport, VerifyOptions};
+use agentrsi_audit::{verify_jsonl, AuditMode, AuditReport, Keyring, VerifyOptions};
 use agentrsi_engine::Aggregate;
-use agentrsi_governance::{TaskCommand, TaskState};
-use agentrsi_runtime::{request_hash, EnvelopeFactory};
+use agentrsi_governance::{
+    DecisionContextSnapshot, GateEnv, TaskCommand, TaskState, DECISION_CONTEXT_SCHEMA_VERSION,
+};
+use agentrsi_runtime::{
+    commit_outcome, prepare_context, CommandResult, EnvelopeFactory, RuntimeError,
+};
 use agentrsi_store::{EventStore, InMemoryEventStore};
+use agentrsi_store_sqlite::SqliteEventStore;
 use agentrsi_types::{
-    AppendRequest, CommandContext, EventEnvelope, OutboxMessage, PolicySnapshot, StreamId,
+    AppendError, AppendReceipt, AppendRequest, AuditRecord, CommandContext, CommandOutcome,
+    EventEnvelope, OutboxMessage, PolicySnapshot, ResourceState, StreamHead, StreamId,
     StreamVersion, TenantId,
 };
 
-/// decide_json(command_json, state_json, context_json, policy_json) -> JSON
+/// decide_json(command_json, state_json, context_json, policy_json,
+///             context_snapshot_json=None) -> JSON
 ///
-/// Calls the Rust authoritative `decide` through the governance aggregate and
-/// returns the structured decision outcome as a JSON string.
+/// Without a snapshot the external gate registries are absent and gates fail
+/// closed; callers supply an immutable `DecisionContextSnapshot` for evidence.
 #[pyfunction]
+#[pyo3(signature = (command_json, state_json, context_json, policy_json, context_snapshot_json=None))]
 fn decide_json(
     command_json: &str,
     state_json: &str,
     context_json: &str,
     policy_json: &str,
+    context_snapshot_json: Option<&str>,
 ) -> PyResult<String> {
-    use agentrsi_engine::Aggregate;
-    use agentrsi_governance::{TaskCommand, TaskState};
-    use agentrsi_types::{CommandContext, PolicySnapshot};
-
     let command: TaskCommand = serde_json::from_str(command_json)
         .map_err(|e| PyValueError::new_err(format!("invalid command: {e}")))?;
     let state: TaskState = serde_json::from_str(state_json)
@@ -46,8 +50,19 @@ fn decide_json(
         .map_err(|e| PyValueError::new_err(format!("invalid context: {e}")))?;
     let policy: PolicySnapshot = serde_json::from_str(policy_json)
         .map_err(|e| PyValueError::new_err(format!("invalid policy: {e}")))?;
+    let env = match context_snapshot_json {
+        None => GateEnv::default(),
+        Some(text) => {
+            let snapshot: DecisionContextSnapshot = serde_json::from_str(text)
+                .map_err(|e| PyValueError::new_err(format!("invalid context snapshot: {e}")))?;
+            snapshot
+                .validate_for(&context, &policy)
+                .map_err(PyValueError::new_err)?;
+            snapshot.gate_env_for(resource_id_for_command(&command))
+        }
+    };
 
-    let outcome = state.decide(command, &context, &policy);
+    let outcome = state.decide_with_env(command, &context, &policy, &env);
     let value = match outcome {
         agentrsi_types::DecisionOutcome::Accepted(d) => serde_json::json!({
             "outcome": "accepted",
@@ -68,12 +83,6 @@ fn decide_json(
 }
 
 /// fold_json(state_json, event_json) -> JSON
-///
-/// When `state_json` is a complete `TaskState`, this performs the real
-/// semantic fold (`Aggregate::fold`) and links the resulting head to the
-/// envelope. A partial state object (legacy migration callers that only pass
-/// a status map) gets the head-link update only; it is never silently
-/// upgraded to a semantic fold.
 #[pyfunction]
 fn fold_json(state_json: &str, event_json: &str) -> PyResult<String> {
     let event: EventEnvelope = serde_json::from_str(event_json)
@@ -107,12 +116,53 @@ fn fold_json(state_json: &str, event_json: &str) -> PyResult<String> {
     serde_json::to_string(&state).map_err(|e| PyValueError::new_err(e.to_string()))
 }
 
-/// verify_jsonl(path, options_json) -> JSON list of audit reports
+fn parse_mode(raw: &serde_json::Value) -> PyResult<AuditMode> {
+    let value = raw
+        .get("mode")
+        .or_else(|| raw.get("audit_mode"))
+        .or_else(|| raw.get("evidence_mode"));
+    match value.and_then(|v| v.as_str()) {
+        None | Some("full") => Ok(AuditMode::Full),
+        Some("hash_only") | Some("hash-only") | Some("legacy") => Ok(AuditMode::HashOnly),
+        Some(other) => Err(PyValueError::new_err(format!(
+            "invalid audit mode {other} (expected full|hash_only)"
+        ))),
+    }
+}
+
+fn load_keyring_from_options(raw: &serde_json::Value) -> PyResult<Keyring> {
+    if let Some(path_value) = raw.get("keyring_path") {
+        let path = path_value
+            .as_str()
+            .ok_or_else(|| PyValueError::new_err("keyring_path must be a string"))?;
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| PyValueError::new_err(format!("cannot read keyring {path}: {e}")))?;
+        let value: serde_json::Value = serde_json::from_str(&text)
+            .map_err(|e| PyValueError::new_err(format!("invalid keyring JSON {path}: {e}")))?;
+        return Keyring::from_json(&value)
+            .map_err(|e| PyValueError::new_err(format!("invalid keyring {path}: {e}")));
+    }
+    match raw.get("keyring") {
+        None | Some(serde_json::Value::Null) => Ok(Keyring::new()),
+        Some(serde_json::Value::String(path)) => {
+            let text = std::fs::read_to_string(path)
+                .map_err(|e| PyValueError::new_err(format!("cannot read keyring {path}: {e}")))?;
+            let value: serde_json::Value = serde_json::from_str(&text)
+                .map_err(|e| PyValueError::new_err(format!("invalid keyring JSON {path}: {e}")))?;
+            Keyring::from_json(&value)
+                .map_err(|e| PyValueError::new_err(format!("invalid keyring {path}: {e}")))
+        }
+        Some(value) => Keyring::from_json(value)
+            .map_err(|e| PyValueError::new_err(format!("invalid keyring: {e}"))),
+    }
+}
+
+/// verify_jsonl_binding(path, options_json) -> JSON list of audit reports
 ///
 /// `options_json` accepts `{"policy": <PolicySnapshot>, "tenant": <str>,
-/// "from": <u64>, "to": <u64>}`. An empty object verifies with no policy
-/// snapshot (events carrying a policy_ref then report `missing_evidence`,
-/// never `pass`).
+/// "from": <u64>, "to": <u64>, "keyring": <keyring JSON or path>,
+/// "mode": "full" | "hash_only"}`. Default mode is `full` (signatures are
+/// required evidence); `hash_only` is the explicit legacy mode.
 #[pyfunction]
 fn verify_jsonl_binding(path: &str, options_json: &str) -> PyResult<String> {
     let text = std::fs::read_to_string(path)
@@ -144,23 +194,22 @@ fn verify_jsonl_binding(path: &str, options_json: &str) -> PyResult<String> {
         .map(StreamVersion)
         .unwrap_or(StreamVersion::ZERO);
     let to = raw.get("to").and_then(|v| v.as_u64()).map(StreamVersion);
-    let keys = std::collections::BTreeMap::new();
+    let keyring = load_keyring_from_options(&raw)?;
+    let mode = parse_mode(&raw)?;
     let options = VerifyOptions {
         from,
         to,
-        public_keys: &keys,
+        keyring: &keyring,
         policy: policy.as_ref(),
         tenant: tenant.as_ref(),
+        mode,
     };
     let reports: Vec<AuditReport> =
         verify_jsonl(&lines, &options).map_err(|e| PyValueError::new_err(e.to_string()))?;
     serde_json::to_string(&reports).map_err(|e| PyValueError::new_err(e.to_string()))
 }
 
-/// legacy_hash_json(event_json) -> hex hash
-///
-/// Read-only compatibility verifier for pre-rewrite (v1) events. The hash is
-/// computed by the Rust kernel with `CanonicalV1Legacy`, never by Python.
+/// legacy_hash_json(event_json) -> hex hash (read-only v1 verifier)
 #[pyfunction]
 fn legacy_hash_json(event_json: &str) -> PyResult<String> {
     let value: serde_json::Value = serde_json::from_str(event_json)
@@ -194,38 +243,102 @@ fn legacy_hash_json(event_json: &str) -> PyResult<String> {
     Ok(hash.to_hex())
 }
 
+/// Authoritative store backend for one session: SQLite (production) or
+/// in-memory (tests / ephemeral use). Every write goes through one atomic
+/// `EventStore::append` transaction; there is no JSONL write path.
+enum BackendStore {
+    Memory(InMemoryEventStore),
+    Sqlite(SqliteEventStore),
+}
+
+impl EventStore for BackendStore {
+    fn read_stream(
+        &self,
+        stream_id: &StreamId,
+        from: StreamVersion,
+        limit: usize,
+    ) -> Result<Vec<EventEnvelope>, AppendError> {
+        match self {
+            Self::Memory(store) => store.read_stream(stream_id, from, limit),
+            Self::Sqlite(store) => store.read_stream(stream_id, from, limit),
+        }
+    }
+
+    fn head(&self, stream_id: &StreamId) -> Result<Option<StreamHead>, AppendError> {
+        match self {
+            Self::Memory(store) => store.head(stream_id),
+            Self::Sqlite(store) => store.head(stream_id),
+        }
+    }
+
+    fn append(&self, request: AppendRequest) -> Result<AppendReceipt, AppendError> {
+        match self {
+            Self::Memory(store) => store.append(request),
+            Self::Sqlite(store) => store.append(request),
+        }
+    }
+
+    fn audit_records(&self) -> Vec<AuditRecord> {
+        match self {
+            Self::Memory(store) => store.audit_records(),
+            Self::Sqlite(store) => store.audit_records(),
+        }
+    }
+
+    fn outbox(&self) -> Vec<OutboxMessage> {
+        match self {
+            Self::Memory(store) => store.outbox(),
+            Self::Sqlite(store) => store.outbox(),
+        }
+    }
+
+    fn command_record(
+        &self,
+        tenant: &TenantId,
+        command_id: &agentrsi_types::CommandId,
+    ) -> Option<AppendReceipt> {
+        match self {
+            Self::Memory(store) => store.command_record(tenant, command_id),
+            Self::Sqlite(store) => store.command_record(tenant, command_id),
+        }
+    }
+
+    fn decision_evidence(
+        &self,
+        tenant: &TenantId,
+        command_id: &agentrsi_types::CommandId,
+    ) -> Option<Vec<u8>> {
+        match self {
+            Self::Memory(store) => store.decision_evidence(tenant, command_id),
+            Self::Sqlite(store) => store.decision_evidence(tenant, command_id),
+        }
+    }
+
+    fn resource_state(&self, resource_id: &str) -> Result<Option<ResourceState>, AppendError> {
+        match self {
+            Self::Memory(store) => store.resource_state(resource_id),
+            Self::Sqlite(store) => store.resource_state(resource_id),
+        }
+    }
+
+    fn resource_states(&self) -> Result<Vec<ResourceState>, AppendError> {
+        match self {
+            Self::Memory(store) => store.resource_states(),
+            Self::Sqlite(store) => store.resource_states(),
+        }
+    }
+}
+
 struct SessionInner {
-    store: InMemoryEventStore,
-    journal: Option<String>,
+    store: BackendStore,
+    keyring: Option<Keyring>,
 }
 
 impl SessionInner {
-    fn append_request(
-        &self,
-        request: &AppendRequest,
-    ) -> Result<agentrsi_types::AppendReceipt, String> {
-        let receipt = self
-            .store
-            .append(request.clone())
-            .map_err(|e| format!("store append failed: {e}"))?;
-        if let Some(path) = &self.journal {
-            let line = serde_json::to_string(request).map_err(|e| e.to_string())?;
-            let mut file = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(path)
-                .map_err(|e| format!("journal open failed: {e}"))?;
-            writeln!(file, "{line}").map_err(|e| format!("journal write failed: {e}"))?;
-            file.sync_all()
-                .map_err(|e| format!("journal sync failed: {e}"))?;
-        }
-        Ok(receipt)
-    }
-
     fn replay_state(
         &self,
         stream_id: &StreamId,
-    ) -> Result<(TaskState, Option<agentrsi_types::StreamHead>), String> {
+    ) -> Result<(TaskState, Option<StreamHead>), String> {
         let head = self
             .store
             .head(stream_id)
@@ -251,48 +364,141 @@ impl SessionInner {
     }
 }
 
-fn load_journal(store: &InMemoryEventStore, path: &str) -> PyResult<()> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => {
-            return Err(PyValueError::new_err(format!(
-                "cannot read journal {path}: {e}"
-            )))
+fn receipt_json(receipt: &AppendReceipt) -> serde_json::Value {
+    serde_json::json!({
+        "stream_id": receipt.stream_id.as_str(),
+        "version": receipt.version.0,
+        "head_hash": receipt.head_hash.to_hex(),
+        "command_id": receipt.command_id.as_str(),
+        "tenant": receipt.tenant.as_str(),
+        "actor": receipt.actor.as_str(),
+        "request_hash": receipt.request_hash.to_hex(),
+        "policy_ref": receipt.policy_ref,
+        "outcome": receipt.outcome.as_str(),
+        "decision_hash": receipt.decision_hash.to_hex(),
+        "rejection": receipt.rejection,
+        "event_range": receipt.event_range.map(|(a, b)| serde_json::json!([a.0, b.0])),
+        "recorded_at": receipt.recorded_at,
+        "idempotent_replay": receipt.replay_from_cache,
+    })
+}
+
+fn rejected_json(code: &str, detail: &str) -> String {
+    serde_json::json!({
+        "outcome": "rejected",
+        "code": code,
+        "detail": detail,
+    })
+    .to_string()
+}
+
+fn runtime_error_json(error: &RuntimeError) -> String {
+    match error {
+        RuntimeError::Append(AppendError::DuplicateCommandDifferentPayload) => {
+            rejected_json("DuplicateCommandDifferentPayload", &error.to_string())
         }
-    };
-    let lines: Vec<&str> = text
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .collect();
-    for (idx, line) in lines.iter().enumerate() {
-        let request: AppendRequest = match serde_json::from_str(line) {
-            Ok(request) => request,
-            Err(e) => {
-                // A crash can leave a torn final line; earlier corruption is fatal.
-                if idx + 1 == lines.len() {
-                    break;
-                }
-                return Err(PyValueError::new_err(format!(
-                    "journal line {}: {e}",
-                    idx + 1
-                )));
-            }
-        };
-        store
-            .append(request)
-            .map_err(|e| PyValueError::new_err(format!("journal line {}: {e}", idx + 1)))?;
+        RuntimeError::Append(AppendError::VersionConflict { expected, actual }) => rejected_json(
+            "VersionConflict",
+            &format!("expected {}, actual {}", expected.0, actual.0),
+        ),
+        RuntimeError::VersionConflict { expected, actual } => rejected_json(
+            "VersionConflict",
+            &format!("expected {}, actual {}", expected.0, actual.0),
+        ),
+        RuntimeError::InvalidContext(message) => rejected_json("InvalidContext", message),
+        RuntimeError::FoldFailed(message) => rejected_json("FoldFailed", message),
+        RuntimeError::ResourceConflict(message) => rejected_json("ResourceConflict", message),
+        RuntimeError::Codec(message) => rejected_json("CodecError", message),
+        RuntimeError::Rejected(message) => rejected_json("Rejected", message),
+        RuntimeError::Append(other) => rejected_json("StoreError", &other.to_string()),
+    }
+}
+
+fn validate_snapshot_resources(
+    store: &BackendStore,
+    snapshot: &DecisionContextSnapshot,
+) -> Result<(), String> {
+    for state in snapshot.resources() {
+        let current = store
+            .resource_state(&state.resource_id)
+            .map_err(|e| format!("resource state read failed: {e}"))?
+            .unwrap_or_else(|| ResourceState::new(state.resource_id.clone()));
+        if state.version != current.version
+            || state.head_hash != current.head_hash
+            || state.holder != current.holder
+            || state.task_id != current.task_id
+        {
+            return Err(format!(
+                "stale resource snapshot for {}: snapshot v{}/{} vs store v{}/{}",
+                state.resource_id,
+                state.version,
+                state.head_hash,
+                current.version,
+                current.head_hash
+            ));
+        }
     }
     Ok(())
 }
 
+fn resource_id_for_command(command: &TaskCommand) -> Option<&str> {
+    match command {
+        TaskCommand::Claim {
+            resource: Some(resource),
+            ..
+        } => Some(resource.resource_id.as_str()),
+        _ => None,
+    }
+}
+
+fn command_result_json(
+    result: CommandResult<TaskState>,
+    replay_override: bool,
+) -> PyResult<String> {
+    let receipt = receipt_json(&result.receipt);
+    let state =
+        serde_json::to_value(&result.state).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let value = match result.outcome {
+        CommandOutcome::Accepted => serde_json::json!({
+            "outcome": "accepted",
+            "idempotent_replay": replay_override || result.receipt.replay_from_cache,
+            "decision_hash": result.decision_hash.to_hex(),
+            "receipt": receipt,
+            "events": result.events,
+            "state": state,
+        }),
+        CommandOutcome::Rejected => {
+            let code = result
+                .rejection
+                .as_ref()
+                .map(|r| format!("{:?}", r.code))
+                .unwrap_or_else(|| "Rejected".into());
+            let detail = result
+                .rejection
+                .as_ref()
+                .map(|r| r.detail.clone())
+                .unwrap_or_default();
+            serde_json::json!({
+                "outcome": "rejected",
+                "idempotent_replay": replay_override || result.receipt.replay_from_cache,
+                "code": code,
+                "detail": detail,
+                "decision_hash": result.decision_hash.to_hex(),
+                "receipt": receipt,
+                "rejection": result.rejection,
+                "state": state,
+            })
+        }
+    };
+    serde_json::to_string(&value).map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
 /// Authoritative Rust kernel session.
 ///
-/// Owns an in-memory `EventStore` (optionally journaled to an append-only
-/// JSONL file). `commit` is the only write path: it folds the stored stream
-/// into `TaskState`, runs `decide`, creates canonical V2 envelopes, and
-/// appends them atomically. Python receives the committed envelopes and can
-/// only project them.
+/// With `db_path`, commits are persisted by `SqliteEventStore` in one IMMEDIATE
+/// transaction (events, head, receipt, evidence, audit, outbox, resources).
+/// Without it the session is an ephemeral in-memory store for tests. The JSONL
+/// `journal_path` is an export-only format and is rejected as a write store.
 #[pyclass]
 struct KernelSession {
     inner: Mutex<SessionInner>,
@@ -301,201 +507,201 @@ struct KernelSession {
 #[pymethods]
 impl KernelSession {
     #[new]
-    #[pyo3(signature = (journal_path=None))]
-    fn new(journal_path: Option<String>) -> PyResult<Self> {
-        let store = InMemoryEventStore::new();
-        if let Some(path) = &journal_path {
-            load_journal(&store, path)?;
+    #[pyo3(signature = (db_path=None, journal_path=None, keyring_path=None))]
+    fn new(
+        db_path: Option<String>,
+        journal_path: Option<String>,
+        keyring_path: Option<String>,
+    ) -> PyResult<Self> {
+        if journal_path.is_some() {
+            return Err(PyValueError::new_err(
+                "journal_path is an export-only format; authoritative commits require db_path (SQLite)",
+            ));
         }
+        let store = match db_path {
+            Some(path) => {
+                if path.trim().is_empty() {
+                    return Err(PyValueError::new_err("db_path must not be empty"));
+                }
+                let sqlite = if path == ":memory:" {
+                    SqliteEventStore::in_memory()
+                } else {
+                    SqliteEventStore::open(Path::new(&path))
+                }
+                .map_err(|e| PyValueError::new_err(format!("cannot open database {path}: {e}")))?;
+                BackendStore::Sqlite(sqlite)
+            }
+            None => BackendStore::Memory(InMemoryEventStore::new()),
+        };
+        let keyring =
+            match keyring_path {
+                Some(path) => {
+                    if path.trim().is_empty() {
+                        return Err(PyValueError::new_err("keyring_path must not be empty"));
+                    }
+                    let text = std::fs::read_to_string(&path).map_err(|e| {
+                        PyValueError::new_err(format!("cannot read keyring {path}: {e}"))
+                    })?;
+                    let value: serde_json::Value = serde_json::from_str(&text).map_err(|e| {
+                        PyValueError::new_err(format!("invalid keyring JSON {path}: {e}"))
+                    })?;
+                    Some(Keyring::from_json(&value).map_err(|e| {
+                        PyValueError::new_err(format!("invalid keyring {path}: {e}"))
+                    })?)
+                }
+                None => None,
+            };
         Ok(Self {
-            inner: Mutex::new(SessionInner {
-                store,
-                journal: journal_path,
-            }),
+            inner: Mutex::new(SessionInner { store, keyring }),
         })
     }
 
-    /// commit(stream_id, command_json, context_json, policy_json) -> JSON
+    /// keyring_len() -> number of loaded public keys (0 when unconfigured)
+    fn keyring_len(&self) -> PyResult<usize> {
+        let inner = self
+            .inner
+            .lock()
+            .map_err(|_| PyValueError::new_err("kernel session lock poisoned"))?;
+        Ok(inner.keyring.as_ref().map_or(0, Keyring::len))
+    }
+
+    /// commit(stream_id, command_json, context_json, policy_json,
+    ///        context_snapshot_json=None) -> JSON
+    #[pyo3(signature = (stream_id, command_json, context_json, policy_json, context_snapshot_json=None))]
     fn commit(
         &self,
         stream_id: &str,
         command_json: &str,
         context_json: &str,
         policy_json: &str,
+        context_snapshot_json: Option<&str>,
     ) -> PyResult<String> {
         let command: TaskCommand = serde_json::from_str(command_json)
             .map_err(|e| PyValueError::new_err(format!("invalid command: {e}")))?;
-        let mut context: CommandContext = serde_json::from_str(context_json)
+        let context: CommandContext = serde_json::from_str(context_json)
             .map_err(|e| PyValueError::new_err(format!("invalid context: {e}")))?;
         let policy: PolicySnapshot = serde_json::from_str(policy_json)
             .map_err(|e| PyValueError::new_err(format!("invalid policy: {e}")))?;
         let sid = StreamId::new(stream_id)
             .map_err(|e| PyValueError::new_err(format!("invalid stream id: {e}")))?;
-        let request_digest = request_hash(&command);
+        let snapshot: Option<DecisionContextSnapshot> = match context_snapshot_json {
+            None => None,
+            Some(text) => {
+                if text.trim().is_empty() {
+                    return Err(PyValueError::new_err("empty context snapshot JSON"));
+                }
+                Some(
+                    serde_json::from_str::<DecisionContextSnapshot>(text).map_err(|e| {
+                        PyValueError::new_err(format!("invalid context snapshot: {e}"))
+                    })?,
+                )
+            }
+        };
         let inner = self
             .inner
             .lock()
             .map_err(|_| PyValueError::new_err("kernel session lock poisoned"))?;
+        let store = &inner.store;
 
-        // 1. Idempotent replay of an already committed command.
-        if let Some((stored_hash, receipt)) = inner.store.command_receipt(&context.command_id) {
-            if stored_hash != request_digest {
-                return Ok(serde_json::json!({
-                    "outcome": "rejected",
-                    "code": "DuplicateCommandDifferentPayload",
-                    "detail": "command id already used with a different payload",
-                })
-                .to_string());
+        let prepared = match prepare_context(&command, &sid, &context, &policy) {
+            Ok(prepared) => prepared,
+            Err(error) => return Ok(runtime_error_json(&error)),
+        };
+        if let Some(snapshot) = &snapshot {
+            if let Err(message) = snapshot.validate_for(&prepared, &policy) {
+                return Ok(rejected_json("InvalidContext", &message));
             }
-            let from = StreamVersion(receipt.version.0.saturating_sub(1));
-            let events: Vec<EventEnvelope> = inner
-                .store
-                .read_stream(&sid, from, usize::MAX)
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|e| e.content.command_id == context.command_id)
-                .collect();
-            return serde_json::to_string(&serde_json::json!({
-                "outcome": "accepted",
-                "idempotent_replay": true,
-                "decision_hash": serde_json::Value::Null,
-                "receipt": {
-                    "stream_id": receipt.stream_id.as_str(),
-                    "version": receipt.version.0,
-                    "head_hash": receipt.head_hash.to_hex(),
-                    "command_id": receipt.command_id.as_str(),
-                },
-                "events": events,
-            }))
-            .map_err(|e| PyValueError::new_err(e.to_string()));
         }
 
-        // 2. State is derived from the Rust store, never trusted from Python.
-        let (state, head) = inner.replay_state(&sid).map_err(PyValueError::new_err)?;
+        // 1. Decide/fold happen on the authoritative persisted stream.
+        let (state, head) = match inner.replay_state(&sid) {
+            Ok(v) => v,
+            Err(message) => return Ok(rejected_json("FoldFailed", &message)),
+        };
         let head_version = head
             .as_ref()
             .map(|h| h.version)
             .unwrap_or(StreamVersion::ZERO);
-        if context.expected_version != head_version {
-            return Ok(serde_json::json!({
-                "outcome": "rejected",
-                "code": "VersionConflict",
-                "detail": format!(
-                    "expected {}, actual {}",
-                    context.expected_version.0, head_version.0
-                ),
-            })
-            .to_string());
-        }
-        context.request_hash = request_digest;
 
-        // 3. Pure decision.
-        let outcome = state.decide(command, &context, &policy);
-        let decision = match outcome {
-            agentrsi_types::DecisionOutcome::Accepted(decision) => decision,
-            agentrsi_types::DecisionOutcome::Rejected { reason, audit } => {
-                if let Some(record) = audit {
-                    let request = AppendRequest {
-                        stream_id: sid.clone(),
-                        expected_version: head_version,
-                        command_id: context.command_id.clone(),
-                        request_hash: context.request_hash,
-                        events: vec![],
-                        audit_records: vec![record],
-                        outbox: vec![],
-                    };
-                    inner
-                        .append_request(&request)
-                        .map_err(PyValueError::new_err)?;
-                }
-                return Ok(serde_json::json!({
-                    "outcome": "rejected",
-                    "code": format!("{:?}", reason.code),
-                    "detail": reason.detail,
-                })
-                .to_string());
+        // 2. Idempotency lookup *before* version checks: a retry after the
+        //    stream advanced must return the original recorded result.
+        if let Some(mut receipt) = store.command_record(&prepared.tenant, &prepared.command_id) {
+            let same_fingerprint = receipt.request_hash == prepared.request_hash
+                && receipt.stream_id == sid
+                && receipt.actor == prepared.actor
+                && receipt.tenant == prepared.tenant
+                && receipt.policy_ref.as_ref() == Some(&policy.policy_ref);
+            if !same_fingerprint {
+                return Ok(rejected_json(
+                    "DuplicateCommandDifferentPayload",
+                    "command id already used with a different stream, actor, tenant, policy or payload",
+                ));
             }
-        };
+            let original_events = match receipt.event_range {
+                Some((first, last)) if last.0 >= first.0 => store
+                    .read_stream(&sid, first, (last.0 - first.0 + 1) as usize)
+                    .map_err(|e| PyValueError::new_err(format!("store read failed: {e}")))?
+                    .into_iter()
+                    .filter(|e| e.stream_version() <= last)
+                    .collect::<Vec<_>>(),
+                _ => Vec::new(),
+            };
+            receipt.replay_from_cache = true;
+            // Rebuild current state for the response (the stream may have
+            // advanced after the original command).
+            let (current_state, _) = match inner.replay_state(&sid) {
+                Ok(v) => v,
+                Err(message) => return Ok(rejected_json("FoldFailed", &message)),
+            };
+            let replay_result = CommandResult {
+                outcome: receipt.outcome,
+                decision_hash: receipt.decision_hash,
+                rejection: receipt.rejection.clone(),
+                receipt,
+                events: original_events,
+                state: current_state,
+            };
+            return command_result_json(replay_result, true);
+        }
 
-        // 4. Rust creates the authoritative envelopes. Event IDs are scoped by
-        // a deterministic digest of the stream id so they are unique across
-        // streams while staying reproducible from the store.
+        // 3. Pre-commit validation: version, snapshot freshness, pure decide.
+        if prepared.expected_version != head_version {
+            return Ok(rejected_json(
+                "VersionConflict",
+                &format!(
+                    "expected {}, actual {}",
+                    prepared.expected_version.0, head_version.0
+                ),
+            ));
+        }
+        if let Some(snapshot) = &snapshot {
+            if let Err(message) = validate_snapshot_resources(store, snapshot) {
+                return Ok(rejected_json("StaleDecisionContext", &message));
+            }
+        }
+        let env: GateEnv = match &snapshot {
+            Some(snapshot) => snapshot.gate_env_for(resource_id_for_command(&command)),
+            None => GateEnv::default(),
+        };
+        let outcome = state.decide_with_env(command, &prepared, &policy, &env);
+
+        // 4. One shared runtime commit path (envelopes, fold check, receipt,
+        //    evidence, audit, outbox and store transaction).
         let stream_digest = agentrsi_crypto::sha256(sid.as_str().as_bytes()).to_hex();
         let factory = EnvelopeFactory::new(format!("evt-{}", &stream_digest[..12]));
-        let mut version = head_version;
-        let mut prev_hash = head.as_ref().map(|h| h.head_hash);
-        let mut prev_id = if head.is_some() {
-            inner
-                .store
-                .read_stream(&sid, StreamVersion(head_version.0.saturating_sub(1)), 1)
-                .ok()
-                .and_then(|events| events.last().map(|e| e.content.event_id.clone()))
-        } else {
-            None
-        };
-        let mut envelopes = Vec::with_capacity(decision.events.len());
-        for payload in &decision.events {
-            let envelope = factory
-                .build(
-                    &context,
-                    &sid,
-                    version.next(),
-                    prev_id.clone(),
-                    prev_hash,
-                    payload.clone(),
-                )
-                .map_err(|e| PyValueError::new_err(format!("envelope build failed: {e}")))?;
-            version = version.next();
-            prev_hash = Some(envelope.hash);
-            prev_id = Some(envelope.content.event_id.clone());
-            envelopes.push(envelope);
+        match commit_outcome(&state, &sid, outcome, &prepared, &policy, store, &factory) {
+            Ok(mut result) => {
+                if result.outcome == CommandOutcome::Accepted {
+                    if let Some(last) = result.events.last() {
+                        result.state.stream_id = sid.clone();
+                        result.state.version = last.stream_version();
+                        result.state.head_hash = last.hash;
+                    }
+                }
+                command_result_json(result, false)
+            }
+            Err(error) => Ok(runtime_error_json(&error)),
         }
-        let outbox: Vec<OutboxMessage> = decision
-            .outbox_intents
-            .iter()
-            .map(|intent| OutboxMessage {
-                message_id: intent.message_id.clone(),
-                stream_id: sid.clone(),
-                stream_version: head_version,
-                destination: intent.destination.clone(),
-                payload: intent.payload.clone(),
-            })
-            .collect();
-        let request = AppendRequest {
-            stream_id: sid.clone(),
-            expected_version: head_version,
-            command_id: context.command_id.clone(),
-            request_hash: context.request_hash,
-            events: envelopes.clone(),
-            audit_records: decision.audit_records.clone(),
-            outbox,
-        };
-        let receipt = inner
-            .append_request(&request)
-            .map_err(PyValueError::new_err)?;
-
-        let mut next_state = state;
-        for envelope in &envelopes {
-            next_state = next_state
-                .fold(&envelope.content.payload)
-                .map_err(|e| PyValueError::new_err(format!("state fold failed: {e}")))?;
-        }
-        next_state.version = receipt.version;
-        next_state.head_hash = receipt.head_hash;
-
-        serde_json::to_string(&serde_json::json!({
-            "outcome": "accepted",
-            "decision_hash": decision.decision_hash.to_hex(),
-            "receipt": {
-                "stream_id": receipt.stream_id.as_str(),
-                "version": receipt.version.0,
-                "head_hash": receipt.head_hash.to_hex(),
-                "command_id": receipt.command_id.as_str(),
-            },
-            "events": envelopes,
-            "state": next_state,
-        }))
-        .map_err(|e| PyValueError::new_err(e.to_string()))
     }
 
     /// head_json(stream_id) -> JSON or "null"
@@ -566,6 +772,54 @@ impl KernelSession {
         let (state, _) = inner.replay_state(&sid).map_err(PyValueError::new_err)?;
         serde_json::to_string(&state).map_err(|e| PyValueError::new_err(e.to_string()))
     }
+
+    /// command_record_json(tenant, command_id) -> receipt JSON or "null"
+    fn command_record_json(&self, tenant: &str, command_id: &str) -> PyResult<String> {
+        let tenant = TenantId::new(tenant)
+            .map_err(|e| PyValueError::new_err(format!("invalid tenant: {e}")))?;
+        let command_id = agentrsi_types::CommandId::new(command_id)
+            .map_err(|e| PyValueError::new_err(format!("invalid command id: {e}")))?;
+        let inner = self
+            .inner
+            .lock()
+            .map_err(|_| PyValueError::new_err("kernel session lock poisoned"))?;
+        let value = match inner.store.command_record(&tenant, &command_id) {
+            Some(receipt) => receipt_json(&receipt),
+            None => serde_json::Value::Null,
+        };
+        serde_json::to_string(&value).map_err(|e| PyValueError::new_err(e.to_string()))
+    }
+
+    /// decision_evidence_json(tenant, command_id) -> stored evidence or "null"
+    fn decision_evidence_json(&self, tenant: &str, command_id: &str) -> PyResult<String> {
+        let tenant = TenantId::new(tenant)
+            .map_err(|e| PyValueError::new_err(format!("invalid tenant: {e}")))?;
+        let command_id = agentrsi_types::CommandId::new(command_id)
+            .map_err(|e| PyValueError::new_err(format!("invalid command id: {e}")))?;
+        let inner = self
+            .inner
+            .lock()
+            .map_err(|_| PyValueError::new_err("kernel session lock poisoned"))?;
+        let value = match inner.store.decision_evidence(&tenant, &command_id) {
+            Some(bytes) => serde_json::from_slice::<serde_json::Value>(&bytes)
+                .map_err(|e| PyValueError::new_err(format!("invalid stored evidence: {e}")))?,
+            None => serde_json::Value::Null,
+        };
+        serde_json::to_string(&value).map_err(|e| PyValueError::new_err(e.to_string()))
+    }
+
+    /// resource_states_json() -> JSON list of shared-resource states
+    fn resource_states_json(&self) -> PyResult<String> {
+        let inner = self
+            .inner
+            .lock()
+            .map_err(|_| PyValueError::new_err("kernel session lock poisoned"))?;
+        let states = inner
+            .store
+            .resource_states()
+            .map_err(|e| PyValueError::new_err(format!("store read failed: {e}")))?;
+        serde_json::to_string(&states).map_err(|e| PyValueError::new_err(e.to_string()))
+    }
 }
 
 #[pymodule]
@@ -575,6 +829,10 @@ fn agentrsi_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(verify_jsonl_binding, m)?)?;
     m.add_function(wrap_pyfunction!(legacy_hash_json, m)?)?;
     m.add_class::<KernelSession>()?;
+    m.add(
+        "DECISION_CONTEXT_SCHEMA_VERSION",
+        DECISION_CONTEXT_SCHEMA_VERSION,
+    )?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     Ok(())
 }

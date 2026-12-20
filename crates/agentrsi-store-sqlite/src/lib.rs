@@ -1,23 +1,29 @@
 #![forbid(unsafe_code)]
 //! SQLite persistence for the authoritative event kernel.
 //!
-//! Implements blueprint §11.1–11.2: one transaction atomically commits
-//! events, audit records, outbox rows, the stream head and the command
-//! receipt. Unknown schemas and chain breaks abort the transaction.
+//! Implements blueprint §11.1–11.2 and ADR-011: one IMMEDIATE transaction
+//! atomically commits events, stream head, command receipt, decision
+//! evidence, audit chain records, outbox rows and shared-resource state.
+//! Unknown schemas, chain breaks, record-id collisions and stale resource
+//! updates abort the whole transaction.
 
 use std::path::Path;
+use std::time::Duration;
 
-use agentrsi_crypto::verify_event_hash;
+use agentrsi_crypto::{sha256, verify_event_hash};
 use agentrsi_store::EventStore;
 use agentrsi_types::{
-    AppendError, AppendReceipt, AppendRequest, AuditRecord, EventEnvelope, Hash256, OutboxMessage,
-    SchemaVersion, StreamHead, StreamId, StreamVersion,
+    AppendError, AppendReceipt, AppendRequest, AuditRecord, CommandId, CommandOutcome,
+    EventEnvelope, EventPayload, Hash256, OutboxMessage, PolicyRef, Rejection, ResourceState,
+    SchemaVersion, StreamHead, StreamId, StreamVersion, TenantId,
 };
-use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use thiserror::Error;
 
 /// (version, state bytes, state hash, head event hash)
 type SnapshotRow = (StreamVersion, Vec<u8>, Hash256, Hash256);
+
+const AUDIT_RECORD_DOMAIN: &[u8] = b"AgentRSI/audit-record/v2\0";
 
 #[derive(Debug, Error)]
 pub enum SqliteStoreError {
@@ -34,6 +40,7 @@ pub struct SqliteEventStore {
 impl SqliteEventStore {
     pub fn open(path: &Path) -> Result<Self, SqliteStoreError> {
         let conn = Connection::open(path)?;
+        conn.busy_timeout(Duration::from_secs(5))?;
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
         let store = Self {
             conn: std::sync::Mutex::new(conn),
@@ -44,6 +51,7 @@ impl SqliteEventStore {
 
     pub fn in_memory() -> Result<Self, SqliteStoreError> {
         let conn = Connection::open_in_memory()?;
+        conn.busy_timeout(Duration::from_secs(5))?;
         conn.execute_batch("PRAGMA foreign_keys=ON;")?;
         let store = Self {
             conn: std::sync::Mutex::new(conn),
@@ -80,20 +88,37 @@ impl SqliteEventStore {
                 content_bytes BLOB NOT NULL,
                 envelope_bytes BLOB NOT NULL,
                 event_hash TEXT NOT NULL,
-                PRIMARY KEY (stream_id, stream_version),
-                UNIQUE (stream_id, command_id)
+                PRIMARY KEY (stream_id, stream_version)
             );
             CREATE TABLE IF NOT EXISTS commands (
-                command_id TEXT PRIMARY KEY,
-                request_hash TEXT NOT NULL,
-                decision_hash TEXT NOT NULL,
+                tenant_id TEXT NOT NULL,
+                command_id TEXT NOT NULL,
                 stream_id TEXT NOT NULL,
+                actor TEXT NOT NULL,
+                request_hash TEXT NOT NULL,
+                policy_ref TEXT,
+                outcome TEXT NOT NULL,
+                decision_hash TEXT NOT NULL,
+                rejection TEXT,
+                event_from INTEGER,
+                event_to INTEGER,
                 result_version INTEGER NOT NULL,
-                status TEXT NOT NULL,
-                created_at TEXT NOT NULL
+                head_hash TEXT NOT NULL,
+                recorded_at TEXT NOT NULL,
+                PRIMARY KEY (tenant_id, command_id)
+            );
+            CREATE TABLE IF NOT EXISTS decision_evidence (
+                tenant_id TEXT NOT NULL,
+                command_id TEXT NOT NULL,
+                stream_id TEXT NOT NULL,
+                decision_hash TEXT NOT NULL,
+                evidence_bytes BLOB NOT NULL,
+                recorded_at TEXT NOT NULL,
+                PRIMARY KEY (tenant_id, command_id)
             );
             CREATE TABLE IF NOT EXISTS audit_records (
                 audit_id TEXT PRIMARY KEY,
+                stream_id TEXT NOT NULL,
                 engine_id TEXT NOT NULL,
                 sequence INTEGER NOT NULL,
                 decision_hash TEXT NOT NULL,
@@ -101,7 +126,9 @@ impl SqliteEventStore {
                 policy_hash TEXT NOT NULL,
                 record_bytes BLOB NOT NULL,
                 record_hash TEXT NOT NULL,
-                previous_hash TEXT NOT NULL
+                previous_hash TEXT NOT NULL,
+                recorded_at TEXT NOT NULL,
+                UNIQUE (stream_id, sequence)
             );
             CREATE TABLE IF NOT EXISTS outbox (
                 message_id TEXT PRIMARY KEY,
@@ -113,6 +140,14 @@ impl SqliteEventStore {
                 attempt_count INTEGER NOT NULL,
                 available_at TEXT NOT NULL,
                 published_at TEXT
+            );
+            CREATE TABLE IF NOT EXISTS resource_locks (
+                resource_id TEXT PRIMARY KEY,
+                holder TEXT,
+                task_id TEXT,
+                version INTEGER NOT NULL,
+                head_hash TEXT NOT NULL,
+                contention_count INTEGER NOT NULL
             );
             CREATE TABLE IF NOT EXISTS snapshots (
                 stream_id TEXT NOT NULL,
@@ -152,15 +187,15 @@ impl SqliteEventStore {
         Ok(count as usize)
     }
 
-    /// Mark a message published. Idempotent: repeated calls are no-ops.
-    pub fn mark_published(&self, message_id: &str) -> Result<(), SqliteStoreError> {
+    /// Mark a message published at the supplied timestamp. Idempotent.
+    pub fn mark_published(&self, message_id: &str, at: &str) -> Result<(), SqliteStoreError> {
         let conn = self
             .conn
             .lock()
             .map_err(|_| SqliteStoreError::Io(std::io::Error::other("lock poisoned")))?;
         conn.execute(
             "UPDATE outbox SET status = 'published', published_at = COALESCE(published_at, ?1) WHERE message_id = ?2",
-            params!["2026-01-01T00:00:00Z", message_id],
+            params![at, message_id],
         )?;
         Ok(())
     }
@@ -219,12 +254,19 @@ impl SqliteEventStore {
             )
             .optional()?;
         row.map(|(v, bytes, hash, head)| {
-            Ok((
-                StreamVersion(v as u64),
-                bytes,
-                Hash256::from_hex(&hash).unwrap_or(Hash256::ZERO),
-                Hash256::from_hex(&head).unwrap_or(Hash256::ZERO),
-            ))
+            let hash = Hash256::from_hex(&hash).map_err(|e| {
+                SqliteStoreError::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("invalid snapshot state_hash: {e}"),
+                ))
+            })?;
+            let head = Hash256::from_hex(&head).map_err(|e| {
+                SqliteStoreError::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("invalid snapshot head_event_hash: {e}"),
+                ))
+            })?;
+            Ok((StreamVersion(v as u64), bytes, hash, head))
         })
         .transpose()
     }
@@ -235,10 +277,634 @@ fn map_sqlite(e: rusqlite::Error) -> AppendError {
         rusqlite::Error::SqliteFailure(ref err, _)
             if err.code == rusqlite::ErrorCode::ConstraintViolation =>
         {
-            AppendError::DuplicateCommandDifferentPayload
+            AppendError::Conflict("sqlite constraint violation".into())
         }
         _ => AppendError::StorageUnavailable,
     }
+}
+
+fn lookup_command(
+    tx: &Transaction<'_>,
+    tenant: &TenantId,
+    command_id: &CommandId,
+) -> Result<Option<AppendReceipt>, AppendError> {
+    let row = tx
+        .query_row(
+            "SELECT stream_id, actor, request_hash, policy_ref, outcome, decision_hash, rejection, event_from, event_to, result_version, head_hash, recorded_at FROM commands WHERE tenant_id = ?1 AND command_id = ?2",
+            params![tenant.as_str(), command_id.as_str()],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, Option<String>>(6)?,
+                    row.get::<_, Option<i64>>(7)?,
+                    row.get::<_, Option<i64>>(8)?,
+                    row.get::<_, i64>(9)?,
+                    row.get::<_, String>(10)?,
+                    row.get::<_, String>(11)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(map_sqlite)?;
+    let Some((
+        stream_id,
+        actor,
+        request_hash,
+        policy_ref,
+        outcome,
+        decision_hash,
+        rejection,
+        event_from,
+        event_to,
+        result_version,
+        head_hash,
+        recorded_at,
+    )) = row
+    else {
+        return Ok(None);
+    };
+    let policy_ref: Option<PolicyRef> = policy_ref
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(|e| AppendError::Other(e.to_string()))?;
+    let rejection: Option<Rejection> = rejection
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(|e| AppendError::Other(e.to_string()))?;
+    let outcome = match outcome.as_str() {
+        "accepted" => CommandOutcome::Accepted,
+        "rejected" => CommandOutcome::Rejected,
+        other => {
+            return Err(AppendError::Other(format!(
+                "unknown command outcome {other}"
+            )))
+        }
+    };
+    Ok(Some(AppendReceipt {
+        stream_id: StreamId::from_verified(stream_id),
+        version: StreamVersion(result_version as u64),
+        head_hash: Hash256::from_hex(&head_hash).map_err(|_| AppendError::InvalidChain)?,
+        command_id: command_id.clone(),
+        replay_from_cache: false,
+        tenant: tenant.clone(),
+        actor: agentrsi_types::ActorId::from_verified(actor),
+        request_hash: Hash256::from_hex(&request_hash).map_err(|_| AppendError::InvalidChain)?,
+        policy_ref,
+        outcome,
+        decision_hash: Hash256::from_hex(&decision_hash).map_err(|_| AppendError::InvalidChain)?,
+        rejection,
+        event_range: match (event_from, event_to) {
+            (Some(f), Some(t)) => Some((StreamVersion(f as u64), StreamVersion(t as u64))),
+            _ => None,
+        },
+        recorded_at,
+    }))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_matches(receipt: &AppendReceipt, request: &AppendRequest) -> bool {
+    receipt.stream_id == request.stream_id
+        && receipt.actor == request.actor
+        && receipt.tenant == request.tenant
+        && receipt.request_hash == request.request_hash
+        && receipt.policy_ref == request.policy_ref
+}
+
+fn validate_request(tx: &Transaction<'_>, request: &AppendRequest) -> Result<(), AppendError> {
+    if request.decision_hash == Hash256::ZERO {
+        return Err(AppendError::Other(
+            "decision hash must be a real non-zero commitment".into(),
+        ));
+    }
+    if request.decision_evidence.is_none() {
+        return Err(AppendError::Other(
+            "decision evidence is required for every command record".into(),
+        ));
+    }
+    match request.outcome {
+        CommandOutcome::Accepted => {
+            if request.rejection.is_some() {
+                return Err(AppendError::Other(
+                    "accepted command must not carry a rejection".into(),
+                ));
+            }
+        }
+        CommandOutcome::Rejected => {
+            if request.rejection.is_none()
+                || !request.events.is_empty()
+                || !request.outbox.is_empty()
+            {
+                return Err(AppendError::Other(
+                    "rejected command must carry a rejection and no events/outbox".into(),
+                ));
+            }
+        }
+    }
+
+    let current: Option<(i64, String)> = tx
+        .query_row(
+            "SELECT current_version, head_hash FROM streams WHERE stream_id = ?1",
+            params![request.stream_id.as_str()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(map_sqlite)?;
+    let (current_version, head_hash) = match current {
+        Some((v, h)) => (
+            StreamVersion(v as u64),
+            Hash256::from_hex(&h).map_err(|_| AppendError::InvalidChain)?,
+        ),
+        None => (StreamVersion::ZERO, Hash256::ZERO),
+    };
+    if current_version != request.expected_version {
+        return Err(AppendError::VersionConflict {
+            expected: request.expected_version,
+            actual: current_version,
+        });
+    }
+    let last_event_id: Option<agentrsi_types::EventId> = if current_version == StreamVersion::ZERO {
+        None
+    } else {
+        tx.query_row(
+            "SELECT event_id FROM events WHERE stream_id = ?1 AND stream_version = ?2",
+            params![request.stream_id.as_str(), current_version.0 as i64],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(map_sqlite)?
+        .map(agentrsi_types::EventId::from_verified)
+    };
+    let mut expected_version = current_version;
+    let mut expected_prev_hash = head_hash;
+    let mut expected_prev_id = last_event_id;
+
+    for event in &request.events {
+        if event.content.schema_version != SchemaVersion::V2 {
+            return Err(AppendError::UnsupportedSchema);
+        }
+        if event.content.stream_id != request.stream_id
+            || event.content.event_type != event.content.payload.event_type()
+            || event.content.command_id != request.command_id
+        {
+            return Err(AppendError::InvalidChain);
+        }
+        if !request.tenant.as_str().is_empty() && event.content.tenant != request.tenant {
+            return Err(AppendError::InvalidChain);
+        }
+        verify_event_hash(event).map_err(|_| AppendError::InvalidChain)?;
+        let next_version = expected_version.next();
+        if event.stream_version() != next_version {
+            return Err(AppendError::InvalidChain);
+        }
+        if matches!(event.content.payload, EventPayload::TaskCreated(_))
+            && next_version != StreamVersion(1)
+        {
+            return Err(AppendError::InvalidChain);
+        }
+        if expected_version == StreamVersion::ZERO {
+            if event.content.previous_hash.is_some() || event.content.previous_event_id.is_some() {
+                return Err(AppendError::InvalidChain);
+            }
+        } else {
+            if event.content.previous_hash != Some(expected_prev_hash)
+                || event.content.previous_event_id != expected_prev_id
+            {
+                return Err(AppendError::InvalidChain);
+            }
+        }
+        expected_prev_hash = event.hash;
+        expected_prev_id = Some(event.content.event_id.clone());
+        expected_version = next_version;
+    }
+
+    let mut pending_audit: std::collections::BTreeMap<String, Vec<u8>> =
+        std::collections::BTreeMap::new();
+    for record in &request.audit_records {
+        if record.stream_id != request.stream_id {
+            return Err(AppendError::InvalidChain);
+        }
+        let bytes = serde_json::to_vec(record).map_err(|e| AppendError::Other(e.to_string()))?;
+        if let Some(existing) = tx
+            .query_row(
+                "SELECT record_bytes FROM audit_records WHERE audit_id = ?1",
+                params![record.audit_id.as_str()],
+                |row| row.get::<_, Vec<u8>>(0),
+            )
+            .optional()
+            .map_err(map_sqlite)?
+        {
+            if existing != bytes {
+                return Err(AppendError::Conflict(format!(
+                    "audit id {} already exists with different content",
+                    record.audit_id
+                )));
+            }
+        } else if let Some(pending) = pending_audit.get(record.audit_id.as_str()) {
+            if pending != &bytes {
+                return Err(AppendError::Conflict(format!(
+                    "duplicate audit id {} in request with different content",
+                    record.audit_id
+                )));
+            }
+        } else {
+            pending_audit.insert(record.audit_id.to_string(), bytes);
+        }
+    }
+
+    let mut pending_outbox: std::collections::BTreeMap<String, Vec<u8>> =
+        std::collections::BTreeMap::new();
+    for message in &request.outbox {
+        if message.stream_id != request.stream_id {
+            return Err(AppendError::InvalidChain);
+        }
+        let canonical = serde_json::json!({
+            "message_id": message.message_id.as_str(),
+            "stream_id": message.stream_id.as_str(),
+            "stream_version": message.stream_version.0,
+            "destination": message.destination,
+            "payload": message.payload,
+        });
+        let bytes =
+            serde_json::to_vec(&canonical).map_err(|e| AppendError::Other(e.to_string()))?;
+        if let Some(existing) = tx
+            .query_row(
+                "SELECT stream_id, stream_version, destination, payload_bytes FROM outbox WHERE message_id = ?1",
+                params![message.message_id.as_str()],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, Vec<u8>>(3)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(map_sqlite)?
+        {
+            let (stream, version, destination, payload) = existing;
+            let payload: serde_json::Value =
+                serde_json::from_slice(&payload).map_err(|_| AppendError::InvalidChain)?;
+            let same = stream == message.stream_id.as_str()
+                && version as u64 == message.stream_version.0
+                && destination == message.destination
+                && payload == message.payload;
+            if !same {
+                return Err(AppendError::Conflict(format!(
+                    "outbox message id {} already exists with different content",
+                    message.message_id
+                )));
+            }
+        } else if let Some(pending) = pending_outbox.get(message.message_id.as_str()) {
+            if pending != &bytes {
+                return Err(AppendError::Conflict(format!(
+                    "duplicate outbox message id {} in request with different content",
+                    message.message_id
+                )));
+            }
+        } else {
+            pending_outbox.insert(message.message_id.to_string(), bytes);
+        }
+    }
+
+    for update in &request.resource_updates {
+        let existing: Option<(i64, Option<String>, Option<String>)> = tx
+            .query_row(
+                "SELECT version, holder, task_id FROM resource_locks WHERE resource_id = ?1",
+                params![update.resource_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()
+            .map_err(map_sqlite)?;
+        if let Some((version, holder, task_id)) = existing {
+            let version = version as u64;
+            if update.version.0 < version {
+                return Err(AppendError::Conflict(format!(
+                    "stale resource state for {}: {} < {}",
+                    update.resource_id, update.version.0, version
+                )));
+            }
+            if update.version.0 == version
+                && (holder.as_deref() != update.holder.as_ref().map(|h| h.as_str())
+                    || task_id.as_deref() != update.task_id.as_ref().map(|t| t.as_str()))
+            {
+                return Err(AppendError::Conflict(format!(
+                    "resource state collision for {} at version {}",
+                    update.resource_id, version
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn append_in_transaction(
+    tx: &Transaction<'_>,
+    request: &AppendRequest,
+) -> Result<AppendReceipt, AppendError> {
+    // 1. Idempotency lookup within the tenant namespace.
+    if let Some(mut existing) = lookup_command(tx, &request.tenant, &request.command_id)? {
+        if record_matches(&existing, request) {
+            existing.replay_from_cache = true;
+            return Ok(existing);
+        }
+        return Err(AppendError::DuplicateCommandDifferentPayload);
+    }
+
+    // 2. Validate every part of the request before writing.
+    validate_request(tx, request)?;
+
+    let current: Option<(i64, String)> = tx
+        .query_row(
+            "SELECT current_version, head_hash FROM streams WHERE stream_id = ?1",
+            params![request.stream_id.as_str()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(map_sqlite)?;
+    let current_head = current
+        .as_ref()
+        .map(|(_, h)| Hash256::from_hex(h).map_err(|_| AppendError::InvalidChain))
+        .transpose()?
+        .unwrap_or(Hash256::ZERO);
+
+    let first_version = request
+        .events
+        .first()
+        .map(|e| e.stream_version())
+        .unwrap_or(StreamVersion::ZERO);
+    let last_version = request
+        .events
+        .last()
+        .map(|e| e.stream_version())
+        .unwrap_or(request.expected_version);
+    let head_hash = request
+        .events
+        .last()
+        .map(|e| e.hash)
+        .unwrap_or(current_head);
+
+    // 3. Stream row + events. Rejected commands (no events) must not
+    //    create a stream row or move the head at all.
+    if !request.events.is_empty() {
+        let stream_type = request
+            .stream_id
+            .as_str()
+            .split(':')
+            .next()
+            .unwrap_or("unknown");
+        tx.execute(
+            "INSERT OR IGNORE INTO streams (stream_id, stream_type, tenant_id, current_version, head_hash) VALUES (?1, ?2, ?3, 0, ?4)",
+            params![
+                request.stream_id.as_str(),
+                stream_type,
+                request.tenant.as_str(),
+                Hash256::ZERO.to_hex()
+            ],
+        )
+        .map_err(map_sqlite)?;
+        for event in &request.events {
+            let content_bytes = serde_json::to_vec(&event.content)
+                .map_err(|_| AppendError::Other("serialize".into()))?;
+            let envelope_bytes =
+                serde_json::to_vec(event).map_err(|_| AppendError::Other("serialize".into()))?;
+            let policy_hash = event
+                .content
+                .policy_ref
+                .as_ref()
+                .map(|p| p.content_hash.to_hex())
+                .unwrap_or_default();
+            tx.execute(
+                "INSERT INTO events (stream_id, stream_version, event_id, event_type, schema_version, actor, recorded_at, command_id, policy_hash, previous_hash, content_bytes, envelope_bytes, event_hash) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                params![
+                    request.stream_id.as_str(),
+                    event.stream_version().0 as i64,
+                    event.content.event_id.as_str(),
+                    event.content.event_type,
+                    event.content.schema_version.0 as i64,
+                    event.content.actor.as_str(),
+                    event.content.recorded_at,
+                    event.content.command_id.as_str(),
+                    policy_hash,
+                    event.content.previous_hash.map(|h| h.to_hex()).unwrap_or_default(),
+                    content_bytes,
+                    envelope_bytes,
+                    event.hash.to_hex(),
+                ],
+            )
+            .map_err(map_sqlite)?;
+        }
+        tx.execute(
+            "UPDATE streams SET current_version = ?1, head_hash = ?2 WHERE stream_id = ?3",
+            params![
+                last_version.0 as i64,
+                head_hash.to_hex(),
+                request.stream_id.as_str()
+            ],
+        )
+        .map_err(map_sqlite)?;
+    }
+
+    // 4. Audit records with per-stream sequence and record hash chain.
+    for record in &request.audit_records {
+        let bytes =
+            serde_json::to_vec(record).map_err(|_| AppendError::Other("serialize".into()))?;
+        let existing: Option<Vec<u8>> = tx
+            .query_row(
+                "SELECT record_bytes FROM audit_records WHERE audit_id = ?1",
+                params![record.audit_id.as_str()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(map_sqlite)?;
+        if existing.is_some() {
+            continue; // identical content was validated above
+        }
+        let last: Option<(i64, String)> = tx
+            .query_row(
+                "SELECT sequence, record_hash FROM audit_records WHERE stream_id = ?1 ORDER BY sequence DESC LIMIT 1",
+                params![request.stream_id.as_str()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(map_sqlite)?;
+        let (sequence, previous_hash) = match last {
+            Some((seq, hash)) => (seq + 1, hash),
+            None => (0, Hash256::ZERO.to_hex()),
+        };
+        let mut preimage = Vec::with_capacity(AUDIT_RECORD_DOMAIN.len() + bytes.len());
+        preimage.extend_from_slice(AUDIT_RECORD_DOMAIN);
+        preimage.extend_from_slice(&bytes);
+        let record_hash = sha256(&preimage).to_hex();
+        let policy_hash = record
+            .policy_ref
+            .as_ref()
+            .map(|p| p.content_hash.to_hex())
+            .unwrap_or_default();
+        tx.execute(
+            "INSERT INTO audit_records (audit_id, stream_id, engine_id, sequence, decision_hash, command_hash, policy_hash, record_bytes, record_hash, previous_hash, recorded_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                record.audit_id.as_str(),
+                request.stream_id.as_str(),
+                record.engine_id,
+                sequence,
+                record.decision_hash.to_hex(),
+                record.command_hash.to_hex(),
+                policy_hash,
+                bytes,
+                record_hash,
+                previous_hash,
+                if record.recorded_at.trim().is_empty() {
+                    request.recorded_at.as_str()
+                } else {
+                    record.recorded_at.as_str()
+                },
+            ],
+        )
+        .map_err(map_sqlite)?;
+    }
+
+    // 5. Outbox rows (collision checked above; identical ids skipped).
+    for message in &request.outbox {
+        let exists: Option<i64> = tx
+            .query_row(
+                "SELECT 1 FROM outbox WHERE message_id = ?1",
+                params![message.message_id.as_str()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(map_sqlite)?;
+        if exists.is_some() {
+            continue;
+        }
+        let payload = serde_json::to_vec(&message.payload)
+            .map_err(|_| AppendError::Other("serialize".into()))?;
+        tx.execute(
+            "INSERT INTO outbox (message_id, stream_id, stream_version, destination, payload_bytes, status, attempt_count, available_at) VALUES (?1, ?2, ?3, ?4, ?5, 'pending', 0, ?6)",
+            params![
+                message.message_id.as_str(),
+                message.stream_id.as_str(),
+                message.stream_version.0 as i64,
+                message.destination,
+                payload,
+                request.recorded_at,
+            ],
+        )
+        .map_err(map_sqlite)?;
+    }
+
+    // 6. Shared-resource state updates.
+    for update in &request.resource_updates {
+        let existing: Option<i64> = tx
+            .query_row(
+                "SELECT version FROM resource_locks WHERE resource_id = ?1",
+                params![update.resource_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(map_sqlite)?;
+        if existing == Some(update.version.0 as i64) {
+            continue;
+        }
+        tx.execute(
+            "INSERT INTO resource_locks (resource_id, holder, task_id, version, head_hash, contention_count) VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(resource_id) DO UPDATE SET holder = excluded.holder, task_id = excluded.task_id, version = excluded.version, head_hash = excluded.head_hash, contention_count = excluded.contention_count",
+            params![
+                update.resource_id,
+                update.holder.as_ref().map(|h| h.as_str()),
+                update.task_id.as_ref().map(|t| t.as_str()),
+                update.version.0 as i64,
+                update.head_hash.to_hex(),
+                update.contention_count as i64,
+            ],
+        )
+        .map_err(map_sqlite)?;
+    }
+
+    // 7. Command record + real decision evidence.
+    let policy_ref_json = request
+        .policy_ref
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|e| AppendError::Other(e.to_string()))?;
+    let rejection_json = request
+        .rejection
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|e| AppendError::Other(e.to_string()))?;
+    let (event_from, event_to) = if request.events.is_empty() {
+        (None, None)
+    } else {
+        (Some(first_version.0 as i64), Some(last_version.0 as i64))
+    };
+    tx.execute(
+        "INSERT INTO commands (tenant_id, command_id, stream_id, actor, request_hash, policy_ref, outcome, decision_hash, rejection, event_from, event_to, result_version, head_hash, recorded_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+        params![
+            request.tenant.as_str(),
+            request.command_id.as_str(),
+            request.stream_id.as_str(),
+            request.actor.as_str(),
+            request.request_hash.to_hex(),
+            policy_ref_json,
+            request.outcome.as_str(),
+            request.decision_hash.to_hex(),
+            rejection_json,
+            event_from,
+            event_to,
+            last_version.0 as i64,
+            head_hash.to_hex(),
+            request.recorded_at.as_str(),
+        ],
+    )
+    .map_err(map_sqlite)?;
+    let evidence = request
+        .decision_evidence
+        .as_ref()
+        .map(serde_json::to_vec)
+        .transpose()
+        .map_err(|e| AppendError::Other(e.to_string()))?
+        .ok_or_else(|| AppendError::Other("decision evidence missing".into()))?;
+    tx.execute(
+        "INSERT INTO decision_evidence (tenant_id, command_id, stream_id, decision_hash, evidence_bytes, recorded_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            request.tenant.as_str(),
+            request.command_id.as_str(),
+            request.stream_id.as_str(),
+            request.decision_hash.to_hex(),
+            evidence,
+            request.recorded_at.as_str(),
+        ],
+    )
+    .map_err(map_sqlite)?;
+
+    Ok(AppendReceipt {
+        stream_id: request.stream_id.clone(),
+        version: last_version,
+        head_hash,
+        command_id: request.command_id.clone(),
+        replay_from_cache: false,
+        tenant: request.tenant.clone(),
+        actor: request.actor.clone(),
+        request_hash: request.request_hash,
+        policy_ref: request.policy_ref.clone(),
+        outcome: request.outcome,
+        decision_hash: request.decision_hash,
+        rejection: request.rejection.clone(),
+        event_range: if request.events.is_empty() {
+            None
+        } else {
+            Some((first_version, last_version))
+        },
+        recorded_at: request.recorded_at.clone(),
+    })
 }
 
 impl EventStore for SqliteEventStore {
@@ -308,7 +974,9 @@ impl EventStore for SqliteEventStore {
             .conn
             .lock()
             .map_err(|_| AppendError::StorageUnavailable)?;
-        let tx = conn.transaction().map_err(map_sqlite)?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(map_sqlite)?;
         let receipt = append_in_transaction(&tx, &request)?;
         tx.commit().map_err(map_sqlite)?;
         Ok(receipt)
@@ -318,7 +986,7 @@ impl EventStore for SqliteEventStore {
         let Ok(conn) = self.conn.lock() else {
             return Vec::new();
         };
-        let Ok(mut stmt) = conn.prepare("SELECT record_bytes FROM audit_records ORDER BY sequence")
+        let Ok(mut stmt) = conn.prepare("SELECT record_bytes FROM audit_records ORDER BY rowid")
         else {
             return Vec::new();
         };
@@ -335,7 +1003,7 @@ impl EventStore for SqliteEventStore {
             return Vec::new();
         };
         let Ok(mut stmt) = conn.prepare(
-            "SELECT message_id, stream_id, stream_version, destination, payload_bytes FROM outbox ORDER BY message_id",
+            "SELECT message_id, stream_id, stream_version, destination, payload_bytes FROM outbox ORDER BY rowid",
         ) else {
             return Vec::new();
         };
@@ -362,195 +1030,187 @@ impl EventStore for SqliteEventStore {
             )
             .collect()
     }
-}
 
-fn append_in_transaction(
-    tx: &Transaction<'_>,
-    request: &AppendRequest,
-) -> Result<AppendReceipt, AppendError> {
-    // 1. Idempotency lookup.
-    let existing: Option<(String, i64, String)> = tx
-        .query_row(
-            "SELECT request_hash, result_version, stream_id FROM commands WHERE command_id = ?1",
-            params![request.command_id.as_str()],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    fn command_record(&self, tenant: &TenantId, command_id: &CommandId) -> Option<AppendReceipt> {
+        let conn = self.conn.lock().ok()?;
+        lookup_command_locked(&conn, tenant, command_id).unwrap_or_default()
+    }
+
+    fn decision_evidence(&self, tenant: &TenantId, command_id: &CommandId) -> Option<Vec<u8>> {
+        let conn = self.conn.lock().ok()?;
+        conn.query_row(
+            "SELECT evidence_bytes FROM decision_evidence WHERE tenant_id = ?1 AND command_id = ?2",
+            params![tenant.as_str(), command_id.as_str()],
+            |row| row.get::<_, Vec<u8>>(0),
         )
         .optional()
-        .map_err(map_sqlite)?;
-    if let Some((hash, version, stream_id)) = existing {
-        if hash == request.request_hash.to_hex() {
-            let head_hash: String = tx
-                .query_row(
-                    "SELECT head_hash FROM streams WHERE stream_id = ?1",
-                    params![stream_id],
-                    |row| row.get(0),
-                )
-                .map_err(map_sqlite)?;
-            return Ok(AppendReceipt {
-                stream_id: request.stream_id.clone(),
+        .ok()
+        .flatten()
+    }
+
+    fn resource_state(&self, resource_id: &str) -> Result<Option<ResourceState>, AppendError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppendError::StorageUnavailable)?;
+        query_resource(&conn, resource_id)
+    }
+
+    fn resource_states(&self) -> Result<Vec<ResourceState>, AppendError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppendError::StorageUnavailable)?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT resource_id, holder, task_id, version, head_hash, contention_count FROM resource_locks ORDER BY resource_id",
+            )
+            .map_err(map_sqlite)?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, i64>(5)?,
+                ))
+            })
+            .map_err(map_sqlite)?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, holder, task, version, hash, contention) = row.map_err(map_sqlite)?;
+            out.push(ResourceState {
+                resource_id: id,
+                holder: holder.map(agentrsi_types::ActorId::from_verified),
+                task_id: task.map(StreamId::from_verified),
                 version: StreamVersion(version as u64),
-                head_hash: Hash256::from_hex(&head_hash).map_err(|_| AppendError::InvalidChain)?,
-                command_id: request.command_id.clone(),
-                replay_from_cache: true,
+                head_hash: Hash256::from_hex(&hash).map_err(|_| AppendError::InvalidChain)?,
+                contention_count: contention as u64,
             });
         }
-        return Err(AppendError::DuplicateCommandDifferentPayload);
+        Ok(out)
     }
+}
 
-    // 2. Stream head under transaction.
-    let current: Option<(i64, String)> = tx
+fn query_resource(
+    conn: &Connection,
+    resource_id: &str,
+) -> Result<Option<ResourceState>, AppendError> {
+    let row = conn
         .query_row(
-            "SELECT current_version, head_hash FROM streams WHERE stream_id = ?1",
-            params![request.stream_id.as_str()],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            "SELECT resource_id, holder, task_id, version, head_hash, contention_count FROM resource_locks WHERE resource_id = ?1",
+            params![resource_id],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, i64>(5)?,
+                ))
+            },
         )
         .optional()
         .map_err(map_sqlite)?;
-    let (current_version, mut head_hash) = match current {
-        Some((v, h)) => (
-            StreamVersion(v as u64),
-            Hash256::from_hex(&h).map_err(|_| AppendError::InvalidChain)?,
-        ),
-        None => (StreamVersion::ZERO, Hash256::ZERO),
-    };
-    if current_version != request.expected_version {
-        return Err(AppendError::VersionConflict {
-            expected: request.expected_version,
-            actual: current_version,
-        });
-    }
-
-    // 3. Validate chain and schema.
-    let mut expected_version = current_version;
-    for event in &request.events {
-        if event.content.schema_version != SchemaVersion::V2 {
-            return Err(AppendError::UnsupportedSchema);
-        }
-        verify_event_hash(event).map_err(|_| AppendError::InvalidChain)?;
-        if event.stream_version() != expected_version.next() {
-            return Err(AppendError::InvalidChain);
-        }
-        let prev = event.content.previous_hash.unwrap_or(Hash256::ZERO);
-        if expected_version != StreamVersion::ZERO && prev != head_hash {
-            return Err(AppendError::InvalidChain);
-        }
-        head_hash = event.hash;
-        expected_version = expected_version.next();
-    }
-
-    // 4. Insert stream row if new.
-    let stream_type = request
-        .stream_id
-        .as_str()
-        .split(':')
-        .next()
-        .unwrap_or("unknown");
-    tx.execute(
-        "INSERT OR IGNORE INTO streams (stream_id, stream_type, tenant_id, current_version, head_hash) VALUES (?1, ?2, '', 0, ?3)",
-        params![request.stream_id.as_str(), stream_type, Hash256::ZERO.to_hex()],
-    )
-    .map_err(map_sqlite)?;
-
-    // 5. Events.
-    for event in &request.events {
-        let content_bytes = serde_json::to_vec(&event.content)
-            .map_err(|_| AppendError::Other("serialize".into()))?;
-        let envelope_bytes =
-            serde_json::to_vec(event).map_err(|_| AppendError::Other("serialize".into()))?;
-        let policy_hash = event
-            .content
-            .policy_ref
-            .as_ref()
-            .map(|p| p.content_hash.to_hex())
-            .unwrap_or_default();
-        tx.execute(
-            "INSERT INTO events (stream_id, stream_version, event_id, event_type, schema_version, actor, recorded_at, command_id, policy_hash, previous_hash, content_bytes, envelope_bytes, event_hash) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
-            params![
-                request.stream_id.as_str(),
-                event.stream_version().0 as i64,
-                event.content.event_id.as_str(),
-                event.content.event_type,
-                event.content.schema_version.0 as i64,
-                event.content.actor.as_str(),
-                event.content.recorded_at,
-                event.content.command_id.as_str(),
-                policy_hash,
-                event.content.previous_hash.map(|h| h.to_hex()).unwrap_or_default(),
-                content_bytes,
-                envelope_bytes,
-                event.hash.to_hex(),
-            ],
-        )
-        .map_err(map_sqlite)?;
-    }
-
-    // 6. Audit records.
-    for (i, record) in request.audit_records.iter().enumerate() {
-        let bytes =
-            serde_json::to_vec(record).map_err(|_| AppendError::Other("serialize".into()))?;
-        tx.execute(
-            "INSERT OR IGNORE INTO audit_records (audit_id, engine_id, sequence, decision_hash, command_hash, policy_hash, record_bytes, record_hash, previous_hash) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![
-                record.audit_id.as_str(),
-                record.engine_id,
-                i as i64,
-                record.decision_hash.to_hex(),
-                record.command_hash.to_hex(),
-                record.policy_ref.as_ref().map(|p| p.content_hash.to_hex()).unwrap_or_default(),
-                bytes,
-                record.decision_hash.to_hex(),
-                Hash256::ZERO.to_hex(),
-            ],
-        )
-        .map_err(map_sqlite)?;
-    }
-
-    // 7. Outbox.
-    for message in &request.outbox {
-        let payload = serde_json::to_vec(&message.payload)
-            .map_err(|_| AppendError::Other("serialize".into()))?;
-        tx.execute(
-            "INSERT OR IGNORE INTO outbox (message_id, stream_id, stream_version, destination, payload_bytes, status, attempt_count, available_at) VALUES (?1, ?2, ?3, ?4, ?5, 'pending', 0, '2026-01-01T00:00:00Z')",
-            params![
-                message.message_id.as_str(),
-                message.stream_id.as_str(),
-                message.stream_version.0 as i64,
-                message.destination,
-                payload,
-            ],
-        )
-        .map_err(map_sqlite)?;
-    }
-
-    // 8. Update head and command result (transactional).
-    tx.execute(
-        "UPDATE streams SET current_version = ?1, head_hash = ?2 WHERE stream_id = ?3",
-        params![
-            expected_version.0 as i64,
-            head_hash.to_hex(),
-            request.stream_id.as_str()
-        ],
-    )
-    .map_err(map_sqlite)?;
-    tx.execute(
-        "INSERT INTO commands (command_id, request_hash, decision_hash, stream_id, result_version, status, created_at) VALUES (?1, ?2, ?3, ?4, ?5, 'accepted', '2026-01-01T00:00:00Z')",
-        params![
-            request.command_id.as_str(),
-            request.request_hash.to_hex(),
-            Hash256::ZERO.to_hex(),
-            request.stream_id.as_str(),
-            expected_version.0 as i64,
-        ],
-    )
-    .map_err(map_sqlite)?;
-
-    Ok(AppendReceipt {
-        stream_id: request.stream_id.clone(),
-        version: expected_version,
-        head_hash,
-        command_id: request.command_id.clone(),
-        replay_from_cache: false,
+    row.map(|(id, holder, task, version, hash, contention)| {
+        Ok(ResourceState {
+            resource_id: id,
+            holder: holder.map(agentrsi_types::ActorId::from_verified),
+            task_id: task.map(StreamId::from_verified),
+            version: StreamVersion(version as u64),
+            head_hash: Hash256::from_hex(&hash).map_err(|_| AppendError::InvalidChain)?,
+            contention_count: contention as u64,
+        })
     })
+    .transpose()
+}
+
+fn lookup_command_locked(
+    conn: &Connection,
+    tenant: &TenantId,
+    command_id: &CommandId,
+) -> Result<Option<AppendReceipt>, AppendError> {
+    let row = conn
+        .query_row(
+            "SELECT stream_id, actor, request_hash, policy_ref, outcome, decision_hash, rejection, event_from, event_to, result_version, head_hash, recorded_at FROM commands WHERE tenant_id = ?1 AND command_id = ?2",
+            params![tenant.as_str(), command_id.as_str()],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, Option<String>>(6)?,
+                    row.get::<_, Option<i64>>(7)?,
+                    row.get::<_, Option<i64>>(8)?,
+                    row.get::<_, i64>(9)?,
+                    row.get::<_, String>(10)?,
+                    row.get::<_, String>(11)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(map_sqlite)?;
+    let Some((
+        stream_id,
+        actor,
+        request_hash,
+        policy_ref,
+        outcome,
+        decision_hash,
+        rejection,
+        event_from,
+        event_to,
+        result_version,
+        head_hash,
+        recorded_at,
+    )) = row
+    else {
+        return Ok(None);
+    };
+    let policy_ref: Option<PolicyRef> = policy_ref
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(|e| AppendError::Other(e.to_string()))?;
+    let rejection: Option<Rejection> = rejection
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(|e| AppendError::Other(e.to_string()))?;
+    let outcome = match outcome.as_str() {
+        "accepted" => CommandOutcome::Accepted,
+        "rejected" => CommandOutcome::Rejected,
+        other => {
+            return Err(AppendError::Other(format!(
+                "unknown command outcome {other}"
+            )))
+        }
+    };
+    Ok(Some(AppendReceipt {
+        stream_id: StreamId::from_verified(stream_id),
+        version: StreamVersion(result_version as u64),
+        head_hash: Hash256::from_hex(&head_hash).map_err(|_| AppendError::InvalidChain)?,
+        command_id: command_id.clone(),
+        replay_from_cache: false,
+        tenant: tenant.clone(),
+        actor: agentrsi_types::ActorId::from_verified(actor),
+        request_hash: Hash256::from_hex(&request_hash).map_err(|_| AppendError::InvalidChain)?,
+        policy_ref,
+        outcome,
+        decision_hash: Hash256::from_hex(&decision_hash).map_err(|_| AppendError::InvalidChain)?,
+        rejection,
+        event_range: match (event_from, event_to) {
+            (Some(f), Some(t)) => Some((StreamVersion(f as u64), StreamVersion(t as u64))),
+            _ => None,
+        },
+        recorded_at,
+    }))
 }
 
 #[cfg(test)]
@@ -608,6 +1268,15 @@ mod tests {
                 destination: "test".into(),
                 payload: serde_json::json!({"k": 1}),
             }],
+            tenant: TenantId::from_verified("research"),
+            actor: ActorId::from_verified("planner"),
+            policy_ref: None,
+            outcome: CommandOutcome::Accepted,
+            decision_hash: Hash256::from_bytes([7; 32]),
+            rejection: None,
+            recorded_at: "2026-01-01T00:00:00Z".into(),
+            decision_evidence: Some(serde_json::json!({"outcome": "accepted"})),
+            resource_updates: vec![],
         }
     }
 
@@ -616,13 +1285,30 @@ mod tests {
         let store = SqliteEventStore::in_memory().unwrap();
         let stream = StreamId::task("t1");
         let first = store.append(request(&stream)).unwrap();
-        let retry = store.append(request(&stream)).unwrap();
-        assert_eq!(first.version, retry.version);
-        assert!(retry.replay_from_cache);
+        let second = store.append(request(&stream)).unwrap();
+        assert_eq!(first.version, second.version);
+        assert!(second.replay_from_cache);
         assert_eq!(store.pending_outbox_count().unwrap(), 1);
-        store.mark_published("msg-1").unwrap();
-        store.mark_published("msg-1").unwrap(); // redelivery-safe
+        store
+            .mark_published("msg-1", "2026-01-01T00:00:01Z")
+            .unwrap();
+        store
+            .mark_published("msg-1", "2026-01-01T00:00:02Z")
+            .unwrap();
         assert_eq!(store.pending_outbox_count().unwrap(), 0);
+        let record = store
+            .command_record(
+                &TenantId::from_verified("research"),
+                &CommandId::from_verified("cmd-1"),
+            )
+            .unwrap();
+        assert_eq!(record.decision_hash, Hash256::from_bytes([7; 32]));
+        assert!(store
+            .decision_evidence(
+                &TenantId::from_verified("research"),
+                &CommandId::from_verified("cmd-1")
+            )
+            .is_some());
     }
 
     #[test]
@@ -632,6 +1318,9 @@ mod tests {
         store.append(request(&stream)).unwrap();
         let mut competing = request(&stream);
         competing.command_id = CommandId::from_verified("cmd-2");
+        competing.events[0].content.command_id = CommandId::from_verified("cmd-2");
+        competing.events[0].hash =
+            agentrsi_crypto::event_hash_v2(&competing.events[0].content).unwrap();
         assert!(matches!(
             store.append(competing),
             Err(AppendError::VersionConflict { .. })

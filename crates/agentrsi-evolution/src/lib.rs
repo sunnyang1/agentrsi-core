@@ -3,8 +3,8 @@
 
 use agentrsi_codec::{to_canonical, APPROVAL_DOMAIN_V2};
 use agentrsi_crypto::{sha256, CryptoError};
-use agentrsi_types::{ActorId, Hash256, PolicyRef};
-use ed25519_dalek::{Verifier, VerifyingKey};
+use agentrsi_types::{ActorId, EventSignature, Hash256, PolicyRef};
+use ed25519_dalek::{Signature, Signer, Verifier, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -336,6 +336,46 @@ pub fn checkpoint_digest(heads: &[(String, u64, Hash256)]) -> Result<Hash256, Ev
     domain.extend_from_slice(agentrsi_codec::CHECKPOINT_DOMAIN_V2);
     domain.extend_from_slice(bytes.as_bytes());
     Ok(sha256(&domain))
+}
+
+/// Domain-separated message witnesses sign for a transparency checkpoint.
+/// Binds checkpoint_id, digest and domain (ADR-011 §4).
+pub fn checkpoint_signing_message(checkpoint_id: &str, digest: Hash256) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(agentrsi_codec::CHECKPOINT_DOMAIN_V2);
+    out.extend_from_slice(checkpoint_id.as_bytes());
+    out.push(0);
+    out.extend_from_slice(digest.as_bytes());
+    out
+}
+
+pub fn sign_checkpoint(
+    checkpoint_id: &str,
+    digest: Hash256,
+    key: &ed25519_dalek::SigningKey,
+    signer: ActorId,
+    key_version: u32,
+) -> EventSignature {
+    let signature = key.sign(&checkpoint_signing_message(checkpoint_id, digest));
+    EventSignature {
+        signer,
+        key_version,
+        signature_hex: agentrsi_crypto::signature_hex(&signature),
+    }
+}
+
+pub fn verify_checkpoint_signature(
+    key: &VerifyingKey,
+    checkpoint_id: &str,
+    digest: Hash256,
+    signature: &EventSignature,
+) -> Result<(), EvolutionError> {
+    let bytes = hex_decode_64(&signature.signature_hex)?;
+    key.verify(
+        &checkpoint_signing_message(checkpoint_id, digest),
+        &Signature::from_bytes(&bytes),
+    )
+    .map_err(|_| EvolutionError::Approval("checkpoint witness signature invalid".into()))
 }
 
 #[cfg(test)]

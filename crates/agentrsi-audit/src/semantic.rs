@@ -46,6 +46,26 @@ pub enum SemanticVerdict {
     },
 }
 
+fn independent_close_allowed(status: Status, outcome: &str) -> bool {
+    match outcome {
+        "accepted" | "completed" => status == Status::Validated,
+        "rejected" => status == Status::Rejected,
+        "cancelled" => status != Status::Closed,
+        _ => false,
+    }
+}
+
+fn independent_transition_allowed(from: Status, to: Status) -> bool {
+    matches!(
+        (from, to),
+        (Status::Open, Status::Assigned | Status::InProgress)
+            | (Status::Assigned, Status::InProgress)
+            | (Status::InProgress, Status::InProgress | Status::Submitted)
+            | (Status::Submitted, Status::Validated | Status::Rejected)
+            | (Status::Rejected, Status::InProgress)
+    )
+}
+
 impl IndependentTaskState {
     /// Independent fold. Returns a verdict rather than mutating silently.
     pub fn fold_independent(&self, event: &EventEnvelope) -> (Self, SemanticVerdict) {
@@ -59,34 +79,38 @@ impl IndependentTaskState {
                 },
             );
         }
-        let target = match &event.content.payload {
-            EventPayload::TaskCreated(_) => Status::Open,
-            EventPayload::TaskAssigned(_) => Status::Assigned,
-            EventPayload::TaskClaimed(_) => Status::InProgress,
-            EventPayload::TaskSubmitted(_) => Status::Submitted,
+        let (target, allowed) = match &event.content.payload {
+            EventPayload::TaskCreated(_) => {
+                let allowed = self.version == StreamVersion::ZERO && self.status == Status::Open;
+                (Status::Open, allowed)
+            }
+            EventPayload::TaskAssigned(_) => (
+                Status::Assigned,
+                independent_transition_allowed(self.status, Status::Assigned),
+            ),
+            EventPayload::TaskClaimed(_) => (
+                Status::InProgress,
+                independent_transition_allowed(self.status, Status::InProgress),
+            ),
+            EventPayload::TaskSubmitted(_) => (
+                Status::Submitted,
+                independent_transition_allowed(self.status, Status::Submitted),
+            ),
             EventPayload::TaskValidated(v) => {
-                if v.accepted {
+                let target = if v.accepted {
                     Status::Validated
                 } else {
                     Status::Rejected
-                }
+                };
+                (target, independent_transition_allowed(self.status, target))
             }
-            EventPayload::TaskClosed(_) => Status::Closed,
+            EventPayload::TaskClosed(v) => (
+                Status::Closed,
+                independent_close_allowed(self.status, &v.outcome),
+            ),
             // Non-task payloads on a task stream carry no transition.
-            _ => self.status,
+            _ => (self.status, true),
         };
-        let allowed = target == self.status
-            || matches!(
-                (self.status, target),
-                (
-                    Status::Open,
-                    Status::Assigned | Status::InProgress | Status::Closed
-                ) | (Status::Assigned, Status::InProgress)
-                    | (Status::InProgress, Status::Submitted)
-                    | (Status::Submitted, Status::Validated | Status::Rejected)
-                    | (Status::Rejected, Status::InProgress | Status::Closed)
-                    | (Status::Validated, Status::Closed)
-            );
         if !allowed {
             return (
                 self.clone(),
@@ -191,8 +215,8 @@ mod tests {
             env(
                 2,
                 EventPayload::TaskClosed(TaskClosedV1 {
-                    outcome: "completed".into(),
-                    reason: "done".into(),
+                    outcome: "cancelled".into(),
+                    reason: "cancelled before work".into(),
                 }),
             ),
             env(
