@@ -2,8 +2,8 @@
   "algorithm": "ed25519",
   "domain": "AgentRSI/release-manifest/v1",
   "key_id": "release-drill",
-  "manifest_sha256": "0a2c3d91f0cfadbd8650d5c8e79d8dd332a5ae37744b52c4d055cec9f90b1a75",
+  "manifest_sha256": "50434ee1b195e1683dd75c595599ec4464f061b9a895861fdbfe70170b488e30",
   "public_key_hex": "6d44f939f829d43598bcdedda90de01db69faa50caa33e8c6c328a4b900d4dac",
   "schema_version": 1,
-  "signature_hex": "25c752d7707114d7b3d3548aa7de9efc9ca8d09664c01a19e759413b9ff0a1bcb8ff9aae36bb96c3ea9ca4333e5b2944981c1f170e30068be61625e999f6e000"
+  "signature_hex": "04844d7078ddc1bc08b69dd9aa606753fb12c415c3ae2cb7a6d35c83c80d626cd549c8bfc69a533206fa041a25bd5825c1f03f7ad94c2f1639dfb33de0a71207"
 }

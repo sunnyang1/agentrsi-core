@@ -369,7 +369,7 @@ All three are now fixed at the audit/CLI/checkpoint layer:
    the SBOM generator now reads the root workspace lock plus the standalone
    SQLite lock. SBOM and signed release-manifest drill evidence were
    regenerated deterministically (new SBOM SHA-256
-   `82fb595be06e1ad2def583402378d3ef325dcd807d6e008b6058fea9f93b325b`).
+   `28b69e18e28f8cddfe908a3da0fb6cbe82744a3116dc285bff72994eb0dd984a`).
 5. **Local gates.** 134 Rust / 20 SQLite / 16 PostgreSQL / 1 live Python
    PostgreSQL session smoke / 99 Python (7 skipped) passed; shadow report zero
    divergence; fmt, clippy and the static gates pass. This is a progress
