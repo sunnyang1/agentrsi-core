@@ -11,6 +11,7 @@ members = [
     "crates/agentrsi-evolution",
     "crates/agentrsi-attestation",
     "crates/agentrsi-store",
+    "crates/agentrsi-store-postgres",
     "crates/agentrsi-runtime",
     "crates/agentrsi-projections",
     "crates/agentrsi-audit",
@@ -36,6 +37,7 @@ agentrsi-governance = { version = "0.1.0", path = "crates/agentrsi-governance" }
 agentrsi-evolution = { version = "0.1.0", path = "crates/agentrsi-evolution" }
 agentrsi-attestation = { version = "0.1.0", path = "crates/agentrsi-attestation" }
 agentrsi-store = { version = "0.1.0", path = "crates/agentrsi-store" }
+agentrsi-store-postgres = { version = "0.1.0", path = "crates/agentrsi-store-postgres" }
 agentrsi-runtime = { version = "0.1.0", path = "crates/agentrsi-runtime" }
 agentrsi-projections = { version = "0.1.0", path = "crates/agentrsi-projections" }
 agentrsi-audit = { version = "0.1.0", path = "crates/agentrsi-audit" }

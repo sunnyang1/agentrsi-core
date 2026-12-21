@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Deterministic CycloneDX 1.5 SBOM generator for agentrsi-core.
 
-Reads the three committed Cargo.lock files (root workspace plus the two
-standalone store crates), verifies that every non-local package comes from
+Reads the two committed Cargo.lock files (root workspace plus the standalone
+SQLite store crate), verifies that every non-local package comes from
 the crates.io registry with a SHA-256 checksum, and writes
 ``evidence/sbom.cdx.json`` (sorted keys, LF). With ``--check`` it compares the
 regenerated document with the committed one and exits non-zero on drift.
@@ -28,7 +28,6 @@ ALLOWED_REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 LOCKFILES = [
     ("workspace", CORE / "Cargo.lock"),
     ("sqlite-store", CORE / "crates" / "agentrsi-store-sqlite" / "Cargo.lock"),
-    ("postgres-store", CORE / "crates" / "agentrsi-store-postgres" / "Cargo.lock"),
 ]
 SBOM_SCHEMA = 1
 GENERATOR_NAME = "agentrsi-sbom-generator"
@@ -57,7 +56,6 @@ def local_crates() -> dict[str, dict]:
     manifests = [CORE / member / "Cargo.toml" for member in root["workspace"]["members"]]
     manifests += [
         CORE / "crates" / "agentrsi-store-sqlite" / "Cargo.toml",
-        CORE / "crates" / "agentrsi-store-postgres" / "Cargo.toml",
     ]
     for manifest_path in manifests:
         manifest = load_toml(manifest_path)

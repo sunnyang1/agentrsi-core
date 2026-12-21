@@ -14,4 +14,23 @@ postgres = { version = "0.19", default-features = false }
 serde_json = "1"
 thiserror = "2"
 
-[workspace]
+[features]
+# Integration tests need a live PostgreSQL server. They are opt-in so
+# `cargo test --workspace` does not require one in unrelated CI jobs.
+postgres-integration = []
+
+[[test]]
+name = "pg_atomicity"
+required-features = ["postgres-integration"]
+
+[[test]]
+name = "pg_faults"
+required-features = ["postgres-integration"]
+
+[[test]]
+name = "pg_rls"
+required-features = ["postgres-integration"]
+
+[[test]]
+name = "pg_store_contract"
+required-features = ["postgres-integration"]

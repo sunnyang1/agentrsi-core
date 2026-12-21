@@ -22,9 +22,12 @@ boundary that still holds if an application query forgets its tenant filter.
 
 ### 1. Separate crate, explicit schema install
 
-`crates/agentrsi-store-postgres` is a standalone workspace (like
-`crates/agentrsi-store-sqlite`, excluded from the root workspace) and depends
-on `postgres` 0.19 (rust-postgres, sync client, `default-features = false`).
+`crates/agentrsi-store-postgres` is a root-workspace member since P2.0
+(promoted from standalone so `agentrsi-py` can depend on it;
+`crates/agentrsi-store-sqlite` remains a standalone workspace) and depends on
+`postgres` 0.19 (rust-postgres, sync client, `default-features = false`). Its
+live-database test targets require the `postgres-integration` Cargo feature, so
+ordinary workspace test jobs do not need a database server.
 
 - `PostgresEventStore::connect(url)` connects and **validates** the installed
   schema version; it never migrates implicitly. If the version row is missing
@@ -138,7 +141,7 @@ command" (`Ok(None)`) from storage error. Locks use a poisoned-mutex error.
 
 ### 6. Implementation record (2026-12-21)
 
-- Crate: `crates/agentrsi-store-postgres` (standalone workspace, `NoTls`,
+- Crate: `crates/agentrsi-store-postgres` (root-workspace member since P2.0, `NoTls`,
   `postgres 0.19.15` / `tokio-postgres 0.7.19` / `postgres-protocol 0.6.13`
   after RUSTSEC-2026-0178/0179/0180 remediation, ADR-015).
 - Test suites: `pg_store_contract` (4), `pg_atomicity` (4: seven-table
@@ -177,6 +180,29 @@ command" (`Ok(None)`) from storage error. Locks use a poisoned-mutex error.
 - Still open for full P2.0 acceptance: PostgreSQL authoritative PyO3/service
   host integration, a trusted tenant-aware outbox consumer, and
   SQLite→PostgreSQL replay migration.
+
+## 8. P2.0 progress: PostgreSQL authoritative PyO3 session (2026-12-21)
+
+- `KernelSession` accepts `postgres_url` (schema must already be installed)
+  as a mutually exclusive alternative to `db_path`; the store backend wraps
+  `PostgresEventStore` through the same `EventStore` trait and atomic
+  `append` contract as SQLite/memory.
+- Python `KernelAuthority` accepts `postgres_url=` or
+  `ADLRSI_KERNEL_POSTGRES_URL`; production configuration requires exactly one
+  of SQLite/PostgreSQL, plus keyring and signing key. Binding contract version
+  is `adr-011-p2.0-postgres-session-v6`.
+- The vertical path exposed and fixed a PostgreSQL-only bug: `read_stream`
+  cast `usize::MAX` (the session's unlimited read) to `i64` = -1, which
+  PostgreSQL rejects as a negative `LIMIT`. It now clamps to `i64::MAX`.
+- CI: the `test` matrix runs clippy with `postgres-integration`; the
+  `postgres-store` job runs the feature-gated store suites (16 tests) and the
+  PyO3 PostgreSQL session test. The PyO3 test creates an isolated database,
+  installs the schema, commits, reopens the session and reads the stream.
+- The standalone PostgreSQL `Cargo.lock` was removed; SBOM generation now
+  reads the root workspace lock and the standalone SQLite lock. SBOM and
+  signed release-manifest drill evidence were regenerated.
+- Still open for full P2.0 acceptance: a trusted tenant-aware outbox consumer
+  and SQLite→PostgreSQL replay migration.
 
 ## Consequences
 

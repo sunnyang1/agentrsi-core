@@ -90,7 +90,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store,sqlite-store,workspace"
+          "value": "sqlite-store,workspace"
         }
       ],
       "purl": "pkg:cargo/agentrsi-codec@0.1.0",
@@ -138,7 +138,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store,sqlite-store,workspace"
+          "value": "sqlite-store,workspace"
         }
       ],
       "purl": "pkg:cargo/agentrsi-crypto@0.1.0",
@@ -306,7 +306,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store,sqlite-store,workspace"
+          "value": "sqlite-store,workspace"
         }
       ],
       "purl": "pkg:cargo/agentrsi-store@0.1.0",
@@ -330,7 +330,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/agentrsi-store-postgres@0.1.0",
@@ -402,7 +402,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store,sqlite-store,workspace"
+          "value": "sqlite-store,workspace"
         }
       ],
       "purl": "pkg:cargo/agentrsi-types@0.1.0",
@@ -425,7 +425,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/async-trait@0.1.92",
@@ -448,7 +448,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/base64@0.23.1",
@@ -471,7 +471,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store,sqlite-store,workspace"
+          "value": "sqlite-store,workspace"
         }
       ],
       "purl": "pkg:cargo/base64ct@1.8.3",
@@ -494,7 +494,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store,sqlite-store,workspace"
+          "value": "sqlite-store,workspace"
         }
       ],
       "purl": "pkg:cargo/bitflags@2.13.2",
@@ -517,7 +517,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store,sqlite-store,workspace"
+          "value": "sqlite-store,workspace"
         }
       ],
       "purl": "pkg:cargo/block-buffer@0.10.4",
@@ -540,7 +540,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/block-buffer@0.12.3",
@@ -563,7 +563,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/bumpalo@3.20.4",
@@ -586,7 +586,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/byteorder@1.5.1",
@@ -609,7 +609,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/bytes@1.12.2",
@@ -655,7 +655,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store,sqlite-store,workspace"
+          "value": "sqlite-store,workspace"
         }
       ],
       "purl": "pkg:cargo/cfg-if@1.0.5",
@@ -678,7 +678,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/chacha20@0.10.2",
@@ -701,7 +701,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/cmov@0.5.4",
@@ -724,7 +724,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/const-oid@0.10.3",
@@ -747,7 +747,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store,sqlite-store,workspace"
+          "value": "sqlite-store,workspace"
         }
       ],
       "purl": "pkg:cargo/const-oid@0.9.6",
@@ -770,7 +770,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store,sqlite-store,workspace"
+          "value": "sqlite-store,workspace"
         }
       ],
       "purl": "pkg:cargo/cpufeatures@0.2.17",
@@ -793,7 +793,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/cpufeatures@0.3.2",
@@ -816,7 +816,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store,sqlite-store,workspace"
+          "value": "sqlite-store,workspace"
         }
       ],
       "purl": "pkg:cargo/crypto-common@0.1.7",
@@ -839,7 +839,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/crypto-common@0.2.2",
@@ -862,7 +862,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/ctutils@0.4.9",
@@ -885,7 +885,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store,sqlite-store,workspace"
+          "value": "sqlite-store,workspace"
         }
       ],
       "purl": "pkg:cargo/curve25519-dalek@4.1.3",
@@ -908,7 +908,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store,sqlite-store,workspace"
+          "value": "sqlite-store,workspace"
         }
       ],
       "purl": "pkg:cargo/curve25519-dalek-derive@0.1.1",
@@ -931,7 +931,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store,sqlite-store,workspace"
+          "value": "sqlite-store,workspace"
         }
       ],
       "purl": "pkg:cargo/der@0.7.10",
@@ -954,7 +954,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store,sqlite-store,workspace"
+          "value": "sqlite-store,workspace"
         }
       ],
       "purl": "pkg:cargo/digest@0.10.7",
@@ -977,7 +977,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/digest@0.11.3",
@@ -1000,7 +1000,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store,sqlite-store,workspace"
+          "value": "sqlite-store,workspace"
         }
       ],
       "purl": "pkg:cargo/ed25519@2.2.3",
@@ -1023,7 +1023,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store,sqlite-store,workspace"
+          "value": "sqlite-store,workspace"
         }
       ],
       "purl": "pkg:cargo/ed25519-dalek@2.2.0",
@@ -1046,7 +1046,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/fallible-iterator@0.2.0",
@@ -1115,7 +1115,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store,sqlite-store,workspace"
+          "value": "sqlite-store,workspace"
         }
       ],
       "purl": "pkg:cargo/fiat-crypto@0.2.9",
@@ -1184,7 +1184,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/futures-channel@0.3.34",
@@ -1207,7 +1207,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/futures-core@0.3.34",
@@ -1230,7 +1230,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/futures-sink@0.3.34",
@@ -1253,7 +1253,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/futures-task@0.3.34",
@@ -1276,7 +1276,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/futures-util@0.3.34",
@@ -1299,7 +1299,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store,sqlite-store,workspace"
+          "value": "sqlite-store,workspace"
         }
       ],
       "purl": "pkg:cargo/generic-array@0.14.7",
@@ -1322,7 +1322,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store,sqlite-store,workspace"
+          "value": "sqlite-store,workspace"
         }
       ],
       "purl": "pkg:cargo/getrandom@0.2.17",
@@ -1345,7 +1345,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/getrandom@0.4.4",
@@ -1437,7 +1437,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store,sqlite-store,workspace"
+          "value": "sqlite-store,workspace"
         }
       ],
       "purl": "pkg:cargo/hex@0.4.3",
@@ -1460,7 +1460,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/hmac@0.13.0",
@@ -1483,7 +1483,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/hybrid-array@0.4.16",
@@ -1506,7 +1506,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store,sqlite-store,workspace"
+          "value": "sqlite-store,workspace"
         }
       ],
       "purl": "pkg:cargo/itoa@1.0.19",
@@ -1529,7 +1529,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/js-sys@0.3.107",
@@ -1560,29 +1560,6 @@
       "version": "0.2.191"
     },
     {
-      "bom-ref": "pkg:cargo/libc@0.2.192",
-      "hashes": [
-        {
-          "alg": "SHA-256",
-          "content": "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
-        }
-      ],
-      "name": "libc",
-      "properties": [
-        {
-          "name": "agentrsi:source",
-          "value": "registry+https://github.com/rust-lang/crates.io-index"
-        },
-        {
-          "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
-        }
-      ],
-      "purl": "pkg:cargo/libc@0.2.192",
-      "type": "library",
-      "version": "0.2.192"
-    },
-    {
       "bom-ref": "pkg:cargo/libredox@0.1.25",
       "hashes": [
         {
@@ -1598,7 +1575,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/libredox@0.1.25",
@@ -1644,7 +1621,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/lock_api@0.4.14",
@@ -1667,7 +1644,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/log@0.4.35",
@@ -1690,7 +1667,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/md-5@0.11.0",
@@ -1713,7 +1690,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store,sqlite-store,workspace"
+          "value": "sqlite-store,workspace"
         }
       ],
       "purl": "pkg:cargo/memchr@2.8.4",
@@ -1736,7 +1713,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/mio@1.2.6",
@@ -1759,7 +1736,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/objc2-core-foundation@0.3.2",
@@ -1782,7 +1759,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/objc2-system-configuration@0.3.2",
@@ -1828,7 +1805,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/parking_lot@0.12.5",
@@ -1851,7 +1828,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/parking_lot_core@0.9.12",
@@ -1874,7 +1851,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/percent-encoding@2.3.2",
@@ -1897,7 +1874,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/phf@0.13.1",
@@ -1920,7 +1897,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/phf_shared@0.13.1",
@@ -1943,7 +1920,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/pin-project-lite@0.2.19",
@@ -1966,7 +1943,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store,sqlite-store,workspace"
+          "value": "sqlite-store,workspace"
         }
       ],
       "purl": "pkg:cargo/pkcs8@0.10.2",
@@ -2035,7 +2012,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/postgres@0.19.15",
@@ -2058,7 +2035,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/postgres-protocol@0.6.13",
@@ -2081,7 +2058,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/postgres-types@0.2.15",
@@ -2104,7 +2081,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store,sqlite-store,workspace"
+          "value": "sqlite-store,workspace"
         }
       ],
       "purl": "pkg:cargo/ppv-lite86@0.2.21",
@@ -2127,7 +2104,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store,sqlite-store,workspace"
+          "value": "sqlite-store,workspace"
         }
       ],
       "purl": "pkg:cargo/proc-macro2@1.0.107",
@@ -2265,7 +2242,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store,sqlite-store,workspace"
+          "value": "sqlite-store,workspace"
         }
       ],
       "purl": "pkg:cargo/quote@1.0.47",
@@ -2288,7 +2265,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/r-efi@7.2.0",
@@ -2311,7 +2288,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/rand@0.10.5",
@@ -2334,7 +2311,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store,sqlite-store,workspace"
+          "value": "sqlite-store,workspace"
         }
       ],
       "purl": "pkg:cargo/rand@0.8.8",
@@ -2357,7 +2334,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store,sqlite-store,workspace"
+          "value": "sqlite-store,workspace"
         }
       ],
       "purl": "pkg:cargo/rand_chacha@0.3.1",
@@ -2380,7 +2357,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/rand_core@0.10.1",
@@ -2403,7 +2380,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store,sqlite-store,workspace"
+          "value": "sqlite-store,workspace"
         }
       ],
       "purl": "pkg:cargo/rand_core@0.6.4",
@@ -2426,7 +2403,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/redox_syscall@0.5.18",
@@ -2495,7 +2472,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store,sqlite-store,workspace"
+          "value": "sqlite-store,workspace"
         }
       ],
       "purl": "pkg:cargo/rustc_version@0.4.1",
@@ -2518,7 +2495,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/rustversion@1.0.23",
@@ -2541,7 +2518,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/scopeguard@1.2.0",
@@ -2564,7 +2541,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store,sqlite-store,workspace"
+          "value": "sqlite-store,workspace"
         }
       ],
       "purl": "pkg:cargo/semver@1.0.28",
@@ -2587,7 +2564,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store,sqlite-store,workspace"
+          "value": "sqlite-store,workspace"
         }
       ],
       "purl": "pkg:cargo/serde@1.0.230",
@@ -2610,7 +2587,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store,sqlite-store,workspace"
+          "value": "sqlite-store,workspace"
         }
       ],
       "purl": "pkg:cargo/serde_core@1.0.230",
@@ -2633,7 +2610,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store,sqlite-store,workspace"
+          "value": "sqlite-store,workspace"
         }
       ],
       "purl": "pkg:cargo/serde_derive@1.0.230",
@@ -2656,7 +2633,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store,sqlite-store,workspace"
+          "value": "sqlite-store,workspace"
         }
       ],
       "purl": "pkg:cargo/serde_json@1.0.157",
@@ -2679,7 +2656,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store,sqlite-store,workspace"
+          "value": "sqlite-store,workspace"
         }
       ],
       "purl": "pkg:cargo/sha2@0.10.9",
@@ -2702,7 +2679,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/sha2@0.11.3",
@@ -2748,7 +2725,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store,sqlite-store,workspace"
+          "value": "sqlite-store,workspace"
         }
       ],
       "purl": "pkg:cargo/signature@2.2.0",
@@ -2771,7 +2748,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/siphasher@1.0.5",
@@ -2794,7 +2771,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/slab@0.4.12",
@@ -2817,7 +2794,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store,sqlite-store,workspace"
+          "value": "sqlite-store,workspace"
         }
       ],
       "purl": "pkg:cargo/smallvec@1.16.7",
@@ -2840,7 +2817,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/socket2@0.6.7",
@@ -2863,7 +2840,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store,sqlite-store,workspace"
+          "value": "sqlite-store,workspace"
         }
       ],
       "purl": "pkg:cargo/spki@0.7.3",
@@ -2909,7 +2886,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/stringprep@0.1.5",
@@ -2932,7 +2909,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store,sqlite-store,workspace"
+          "value": "sqlite-store,workspace"
         }
       ],
       "purl": "pkg:cargo/subtle@2.6.1",
@@ -2955,7 +2932,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store,sqlite-store,workspace"
+          "value": "sqlite-store,workspace"
         }
       ],
       "purl": "pkg:cargo/syn@2.0.119",
@@ -2978,7 +2955,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store,sqlite-store,workspace"
+          "value": "sqlite-store,workspace"
         }
       ],
       "purl": "pkg:cargo/syn@3.0.10",
@@ -3024,7 +3001,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store,sqlite-store,workspace"
+          "value": "sqlite-store,workspace"
         }
       ],
       "purl": "pkg:cargo/thiserror@2.0.21",
@@ -3047,7 +3024,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store,sqlite-store,workspace"
+          "value": "sqlite-store,workspace"
         }
       ],
       "purl": "pkg:cargo/thiserror-impl@2.0.21",
@@ -3070,7 +3047,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/tinyvec@1.13.3",
@@ -3078,11 +3055,11 @@
       "version": "1.13.3"
     },
     {
-      "bom-ref": "pkg:cargo/tokio@1.54.2",
+      "bom-ref": "pkg:cargo/tokio@1.55.0",
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "f7702d3d4e86c25d85d951165f46c3ca888d603a63ed730268bec62f60d67312"
+          "content": "ecb21a858e7bdbe77dd1bc4a733743458aa1264d26f127ee7de297c57de2af1e"
         }
       ],
       "name": "tokio",
@@ -3093,12 +3070,12 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
-      "purl": "pkg:cargo/tokio@1.54.2",
+      "purl": "pkg:cargo/tokio@1.55.0",
       "type": "library",
-      "version": "1.54.2"
+      "version": "1.55.0"
     },
     {
       "bom-ref": "pkg:cargo/tokio-postgres@0.7.19",
@@ -3116,7 +3093,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/tokio-postgres@0.7.19",
@@ -3139,7 +3116,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/tokio-util@0.7.20",
@@ -3162,7 +3139,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store,sqlite-store,workspace"
+          "value": "sqlite-store,workspace"
         }
       ],
       "purl": "pkg:cargo/typenum@1.20.1",
@@ -3185,7 +3162,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/unicode-bidi@0.3.18",
@@ -3208,7 +3185,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store,sqlite-store,workspace"
+          "value": "sqlite-store,workspace"
         }
       ],
       "purl": "pkg:cargo/unicode-ident@1.0.27",
@@ -3231,7 +3208,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/unicode-normalization@0.1.26",
@@ -3254,7 +3231,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/unicode-properties@0.1.5",
@@ -3300,7 +3277,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store,sqlite-store,workspace"
+          "value": "sqlite-store,workspace"
         }
       ],
       "purl": "pkg:cargo/version_check@0.9.5",
@@ -3323,7 +3300,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store,sqlite-store,workspace"
+          "value": "sqlite-store,workspace"
         }
       ],
       "purl": "pkg:cargo/wasi@0.11.1+wasi-snapshot-preview1",
@@ -3346,7 +3323,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/wasi@0.14.7+wasi-0.2.4",
@@ -3369,7 +3346,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/wasip2@1.0.4+wasi-0.2.12",
@@ -3392,7 +3369,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/wasite@1.0.2",
@@ -3415,7 +3392,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/wasm-bindgen@0.2.130",
@@ -3438,7 +3415,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/wasm-bindgen-macro@0.2.130",
@@ -3461,7 +3438,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/wasm-bindgen-macro-support@0.2.130",
@@ -3484,7 +3461,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/wasm-bindgen-shared@0.2.130",
@@ -3507,7 +3484,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/web-sys@0.3.107",
@@ -3530,12 +3507,35 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/whoami@2.1.3",
       "type": "library",
       "version": "2.1.3"
+    },
+    {
+      "bom-ref": "pkg:cargo/windows-link@0.101.0",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "f4e57b2aae53a240c62b65069a63eaf8d5fa747f5d0d8e670c5210a98847bce4"
+        }
+      ],
+      "name": "windows-link",
+      "properties": [
+        {
+          "name": "agentrsi:source",
+          "value": "registry+https://github.com/rust-lang/crates.io-index"
+        },
+        {
+          "name": "agentrsi:lockfiles",
+          "value": "workspace"
+        }
+      ],
+      "purl": "pkg:cargo/windows-link@0.101.0",
+      "type": "library",
+      "version": "0.101.0"
     },
     {
       "bom-ref": "pkg:cargo/windows-link@0.2.1",
@@ -3553,7 +3553,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/windows-link@0.2.1",
@@ -3576,7 +3576,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/windows-sys@0.61.2",
@@ -3599,7 +3599,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store"
+          "value": "workspace"
         }
       ],
       "purl": "pkg:cargo/wit-bindgen@0.57.1",
@@ -3622,7 +3622,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store,sqlite-store,workspace"
+          "value": "sqlite-store,workspace"
         }
       ],
       "purl": "pkg:cargo/zerocopy@0.8.66",
@@ -3645,7 +3645,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store,sqlite-store,workspace"
+          "value": "sqlite-store,workspace"
         }
       ],
       "purl": "pkg:cargo/zerocopy-derive@0.8.66",
@@ -3668,7 +3668,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store,sqlite-store,workspace"
+          "value": "sqlite-store,workspace"
         }
       ],
       "purl": "pkg:cargo/zeroize@1.9.2",
@@ -3691,7 +3691,7 @@
         },
         {
           "name": "agentrsi:lockfiles",
-          "value": "postgres-store,sqlite-store,workspace"
+          "value": "sqlite-store,workspace"
         }
       ],
       "purl": "pkg:cargo/zmij@1.0.23",
@@ -3713,16 +3713,12 @@
         "value": "1"
       },
       {
-        "name": "agentrsi:lockfile:postgres-store",
-        "value": "1002a093b8e146d54f558515305f23bb35f02e0ca55d9486a38cc1e4c30a52d5"
-      },
-      {
         "name": "agentrsi:lockfile:sqlite-store",
         "value": "cde7f7d99b8bfa442e9853f857bf1237b8d86ac2f7c3655450a2bf00577b31e2"
       },
       {
         "name": "agentrsi:lockfile:workspace",
-        "value": "d2dd418c241cc74a83d0f052084d74e287e867a6d2cded573d38d242945d80b1"
+        "value": "f87813dc2737c2ced965c612b5de4e15b1a3918aa73e0ff84e338d6aac471ba4"
       }
     ],
     "tools": {
@@ -3735,7 +3731,7 @@
       ]
     }
   },
-  "serialNumber": "urn:uuid:2b6f0fc2-81f8-5602-ac3e-b42c6107069c",
+  "serialNumber": "urn:uuid:42811478-03c9-5e3c-86ee-f2e29e6f232e",
   "specVersion": "1.5",
   "version": 1
 }

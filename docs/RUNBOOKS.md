@@ -80,10 +80,10 @@ PYTHONPATH=/c/ars/pyimport FIDES/.venv/Scripts/python.exe -c \
 
 ## 2. 升级手册
 
-1. **门禁顺序不可跳过**：`fmt`（workspace + SQLite/PostgreSQL crate）→ `clippy -D warnings`（三处）→ `cargo test --workspace --all-targets`（含 `p0_command_receipt` / `p0_governance_parity` / `p0_audit_fail_closed` / `p0_tenant_isolation` / `p0_cli_fail_closed` / `p04_tenant_audit_identity` / `p1_signed_evidence` / `p1_audit_coverage` / `p1_transparency_archive` / `agentrsi-transparency` 单元测试 / `p1_cli_signed_evidence` / `p1_cli_transparency` / `agentrsi-crypto` `release_manifest` 3 个测试）→ SQLite crate 全量测试（含 `p0_store_contract` / `p0_atomicity` / `p0_tenant_isolation` / `p1_fault_semantics`）→ PostgreSQL crate 全量测试（需 `AGENTRSI_POSTGRES_TEST_URL`，含 `pg_store_contract` / `pg_atomicity` / `pg_rls` / `pg_faults`）→ 当前 commit 新构建 binding 下的 Python 套件（含 `test_kernel_adversarial.py` 的跨租户、旧绑定拒绝、签名闭环、生产门禁与读取故障用例）→ shadow report → 证据与规范摘要 → 供应链门禁（SBOM `--check`、`check_licenses.py`、cargo-deny、`supply_chain_drill.py`）。当前基线：Rust 134 passed、SQLite 20 passed、PostgreSQL 16 passed、Python 98 passed / 7 skipped。
+1. **门禁顺序不可跳过**：`fmt`（workspace + SQLite/PostgreSQL crate）→ `clippy -D warnings`（三处）→ `cargo test --workspace --all-targets`（含 `p0_command_receipt` / `p0_governance_parity` / `p0_audit_fail_closed` / `p0_tenant_isolation` / `p0_cli_fail_closed` / `p04_tenant_audit_identity` / `p1_signed_evidence` / `p1_audit_coverage` / `p1_transparency_archive` / `agentrsi-transparency` 单元测试 / `p1_cli_signed_evidence` / `p1_cli_transparency` / `agentrsi-crypto` `release_manifest` 3 个测试）→ SQLite crate 全量测试（含 `p0_store_contract` / `p0_atomicity` / `p0_tenant_isolation` / `p1_fault_semantics`）→ PostgreSQL crate 全量测试（需 `AGENTRSI_POSTGRES_TEST_URL` 和 `--features postgres-integration`，含 `pg_store_contract` / `pg_atomicity` / `pg_rls` / `pg_faults`）→ PyO3 PostgreSQL session 集成测试（`cargo test -p agentrsi-py --features postgres-integration --lib`）→ 当前 commit 新构建 binding 下的 Python 套件（含 `test_kernel_adversarial.py` 的跨租户、旧绑定拒绝、签名闭环、生产门禁与读取故障用例）→ shadow report → 证据与规范摘要 → 供应链门禁（SBOM `--check`、`check_licenses.py`、cargo-deny、`supply_chain_drill.py`）。当前基线：Rust 134 passed、SQLite 20 passed、PostgreSQL 16 passed、PyO3 PostgreSQL session 1 passed、Python 99 passed / 7 skipped。
 2. **Schema 变更**：新增 payload 变体必须同步 `FORMAL-MAPPING.md` 与对应测试；命令语义变更必须升 `schema_version`；SQLite store schema 变更必须升 `PRAGMA user_version` 并在 `create_schema` 中提供旧版本迁移路径（v1→v2：表按 `(tenant_id, stream_id)` 重建，保留原 `streams.tenant_id` 的事件与审计数据）。
 3. **版本记录**：`decision_hash` 与 `policy_ref` 随决策落盘；`AnchorSpec.version` 递增并写入 `anchor_chain`，禁止原地修改旧锚点。
-4. **发布**：`cargo build --release --workspace`；SQLite crate 与 PostgreSQL crate 为独立 workspace，CI 分别以 `cargo test --manifest-path crates/agentrsi-store-sqlite/Cargo.toml`、`cargo test --manifest-path crates/agentrsi-store-postgres/Cargo.toml` 验证；正式发布通过 `v*` tag 触发 `.github/workflows/release.yml`（需仓库 secret `RELEASE_SIGNING_KEY_HEX`，缺失即失败关闭），产物包含二进制、`SHA256SUMS`、`sbom.cdx.json`、`release_manifest.json`、`release_manifest.sig.json`、`release_keyring.json` 与 GitHub OIDC 构建来源证明；PyO3 wheel 需 `maturin build` 并在 FIDES venv 离线安装验证（wheel 不在当前签名发布清单覆盖范围内，见 ADR-015 残余风险）。
+4. **发布**：`cargo build --release --workspace`；SQLite crate 为独立 workspace，PostgreSQL crate 已并入根 workspace（通过 `postgres-integration` feature 启用数据库测试）；CI 以 `cargo test --manifest-path crates/agentrsi-store-sqlite/Cargo.toml`、`cargo test --manifest-path crates/agentrsi-store-postgres/Cargo.toml --features postgres-integration` 与 `cargo test -p agentrsi-py --features postgres-integration --lib` 验证；正式发布通过 `v*` tag 触发 `.github/workflows/release.yml`（需仓库 secret `RELEASE_SIGNING_KEY_HEX`，缺失即失败关闭），产物包含二进制、`SHA256SUMS`、`sbom.cdx.json`、`release_manifest.json`、`release_manifest.sig.json`、`release_keyring.json` 与 GitHub OIDC 构建来源证明；PyO3 wheel 需 `maturin build` 并在 FIDES venv 离线安装验证（wheel 不在当前签名发布清单覆盖范围内，见 ADR-015 残余风险）。
 5. **证据再生成**（binding 必须在当前 commit 上重新构建）：
    ```bash
    cargo build -p agentrsi-py
@@ -119,7 +119,7 @@ PYTHONPATH=/c/ars/pyimport FIDES/.venv/Scripts/python.exe -c \
 - `evidence/transparency_archive.json`：追加式透明归档（ADR-013），由检查点确定性生成；条目链 + Merkle 根 `5ad84d3a…cf9e` + 树头见证签名，`audit verify-archive` 与 `--checkpoint` 包含性证明通过
 - `evidence/v2_stream.jsonl`：旧审计夹具（无签名，显式 `--mode hash_only`）
 - `evidence/FAILOVER_DRILL.md`：恢复演练记录（§6 为 P1 闭环复验，§7 为 P1.3 透明归档，§8 为 PostgreSQL 多实例/RLS 与供应链签名/SBOM）
-- `evidence/sbom.cdx.json`：CycloneDX 1.5 SBOM（160 组件：17 本地 + 143 registry；由三份 `Cargo.lock` 确定性生成，含 SHA-256 校验和）
+- `evidence/sbom.cdx.json`：CycloneDX 1.5 SBOM（160 组件：17 本地 + 143 registry；由根 workspace 与独立 SQLite crate 的两份 `Cargo.lock` 确定性生成，含 SHA-256 校验和）
 - `evidence/release_manifest_drill.json` / `release_manifest_drill.sig.json` / `release_manifest_keyring.json`：用公开测试种子 `0x6c*32` 签名的发布清单演练证据（不用于生产）
 - `docs/THREAT_MODEL.md`：生产威胁模型评审（含残余风险）
 - `docs/ADR-013-TRANSPARENCY-ARCHIVE.md`：透明归档 schema、Merkle 证明算法、验证状态与残余风险
@@ -128,12 +128,12 @@ PYTHONPATH=/c/ars/pyimport FIDES/.venv/Scripts/python.exe -c \
 - P0 边界验收回归：`crates/agentrsi-conformance/tests/p0_tenant_isolation.rs`（内存 3）、`crates/agentrsi-store-sqlite/tests/p0_tenant_isolation.rs`（SQLite 3，含 v1→v2 迁移）、`crates/agentrsi-cli/tests/p0_cli_fail_closed.rs`（7，含混合输入不出 pass 与 diff 真实校验）、FIDES `tests/test_kernel_adversarial.py`（跨租户隔离 + 旧绑定缺契约版本拒绝）
 - P1 回归：`crates/agentrsi-conformance/tests/p1_signed_evidence.rs`（4）、`p1_audit_coverage.rs`（2）、`crates/agentrsi-store-sqlite/tests/p1_fault_semantics.rs`（2）、`crates/agentrsi-cli/tests/p1_cli_signed_evidence.rs`（2）、FIDES `test_kernel_adversarial.py` 中签名闭环/生产签名门禁/SQLite 读取故障 3 个用例
 - P1.3 透明归档回归：`crates/agentrsi-transparency` 单元测试（12：Merkle 全尺寸穷举 + 归档验证/篡改/域分离/一致性与回滚）、`crates/agentrsi-conformance/tests/p1_transparency_archive.rs`（3）、`crates/agentrsi-cli/tests/p1_cli_transparency.rs`（3）
-- PostgreSQL 回归：`crates/agentrsi-store-postgres/tests/` — `pg_store_contract.rs`（4）、`pg_atomicity.rs`（4）、`pg_rls.rs`（4）、`pg_faults.rs`（3），共 15 passed
+- PostgreSQL 回归：`crates/agentrsi-store-postgres/tests/` — `pg_store_contract.rs`（5）、`pg_atomicity.rs`（4）、`pg_rls.rs`（4）、`pg_faults.rs`（3），共 16 passed；另 `agentrsi-py --features postgres-integration` 1 passed
 - 供应链回归：`crates/agentrsi-crypto/tests/release_manifest.rs`（3，AR-SC-01）、`golden/generate_sbom.py --check`、`golden/check_licenses.py`、cargo-deny 三项 manifest 四项检查、`golden/supply_chain_drill.py`（正例 `pass` + 三类反例）
 
 ## 6. PostgreSQL 存储（多实例与 RLS，ADR-014）
 
-`agentrsi-store-postgres` 是独立 workspace crate（`NoTls`），不进入根 workspace；CI 由 `postgres-store` job 在 `postgres:16` service container 上运行。本地需要可连的 PostgreSQL 16，并通过 `AGENTRSI_POSTGRES_TEST_URL` 指定 superuser 连接串；缺变量时测试直接失败而不是跳过。
+`agentrsi-store-postgres` 已并入根 workspace（`NoTls`），集成测试通过 `postgres-integration` feature 显式启用；CI 由 `postgres-store` job 在 `postgres:16` service container 上运行。本地需要可连的 PostgreSQL 16，并通过 `AGENTRSI_POSTGRES_TEST_URL` 指定 superuser 连接串；缺变量时测试直接失败而不是跳过。
 
 ```bash
 # 本地最小演练（Windows，已解压 pgserver 的 pginstall；数据目录与日志在 .tools 下）
@@ -141,7 +141,7 @@ TOOLS=/c/Users/allen/Documents/kimi/Workspaces/agentRSI/.tools
 PG=$TOOLS/pgtool/pgserver/pginstall/bin
 "$PG/pg_ctl.exe" -D "$TOOLS/pgdata" -w -o "-h 127.0.0.1 -p 55432" -l "$TOOLS/pglog.txt" start
 export AGENTRSI_POSTGRES_TEST_URL='postgresql://postgres@127.0.0.1:55432/postgres'
-cargo test --manifest-path crates/agentrsi-store-postgres/Cargo.toml   # 15 passed, 0 failed
+cargo test --manifest-path crates/agentrsi-store-postgres/Cargo.toml --features postgres-integration   # 16 passed, 0 failed
 "$PG/pg_ctl.exe" -D "$TOOLS/pgdata" -m fast stop
 ```
 

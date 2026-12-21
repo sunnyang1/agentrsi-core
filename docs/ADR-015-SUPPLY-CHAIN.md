@@ -31,14 +31,14 @@ handled as part of this ADR rather than documented away:
 The PyO3 and SQLite upgrades required no source changes; all 98 Python tests
 (7 skipped), 19 SQLite-store tests and 126 workspace tests pass afterwards, and
 the minimal supported Rust version becomes 1.89 (declared in the workspace and
-both standalone store manifests). The Python binding now targets
+the standalone SQLite and promoted PostgreSQL manifests). The Python binding now targets
 `abi3-py39` (Python 3.9+).
 
 ## Decision
 
 ### 1. Deterministic CycloneDX 1.5 SBOM (`golden/generate_sbom.py`)
 
-- Inputs are the three committed `Cargo.lock` files; the generator parses
+- Inputs are the two committed `Cargo.lock` files (root workspace and the standalone SQLite store; the PostgreSQL store is a root-workspace member since P2.0); the generator parses
   them with `tomllib` (no network, no cargo), verifies every non-local package
   comes from `registry+https://github.com/rust-lang/crates.io-index` and
   carries a 64-hex SHA-256 checksum, rejects conflicting checksums for the

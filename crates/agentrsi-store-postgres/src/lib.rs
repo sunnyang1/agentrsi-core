@@ -1085,7 +1085,10 @@ impl EventStore for PostgresEventStore {
         let mut tx = client.transaction().map_err(map_pg)?;
         set_tenant_append(&mut tx, tenant)?;
         let from_i = from.0 as i64;
-        let limit_i = limit as i64;
+        // `usize::MAX` means "no limit" to callers such as the PyO3 session.
+        // Casting it to i64 produces -1, which PostgreSQL rejects; clamp to
+        // the largest valid LIMIT instead.
+        let limit_i = i64::try_from(limit).unwrap_or(i64::MAX);
         let rows = tx
             .query(
                 "SELECT envelope_bytes FROM agentrsi_events WHERE tenant_id = $1 AND stream_id = $2 AND stream_version >= $3 ORDER BY stream_version LIMIT $4",

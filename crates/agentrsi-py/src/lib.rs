@@ -22,6 +22,7 @@ use agentrsi_runtime::{
     commit_outcome, prepare_context, CommandResult, EnvelopeFactory, RuntimeError,
 };
 use agentrsi_store::{EventStore, InMemoryEventStore};
+use agentrsi_store_postgres::PostgresEventStore;
 use agentrsi_store_sqlite::SqliteEventStore;
 use agentrsi_types::{
     AppendError, AppendReceipt, AppendRequest, AuditRecord, CommandContext, CommandOutcome,
@@ -244,12 +245,13 @@ fn legacy_hash_json(event_json: &str) -> PyResult<String> {
     Ok(hash.to_hex())
 }
 
-/// Authoritative store backend for one session: SQLite (production) or
+/// Authoritative store backend for one session: SQLite, PostgreSQL, or
 /// in-memory (tests / ephemeral use). Every write goes through one atomic
 /// `EventStore::append` transaction; there is no JSONL write path.
 enum BackendStore {
     Memory(InMemoryEventStore),
     Sqlite(SqliteEventStore),
+    Postgres(PostgresEventStore),
 }
 
 impl EventStore for BackendStore {
@@ -263,6 +265,7 @@ impl EventStore for BackendStore {
         match self {
             Self::Memory(store) => store.read_stream(tenant, stream_id, from, limit),
             Self::Sqlite(store) => store.read_stream(tenant, stream_id, from, limit),
+            Self::Postgres(store) => store.read_stream(tenant, stream_id, from, limit),
         }
     }
 
@@ -274,6 +277,7 @@ impl EventStore for BackendStore {
         match self {
             Self::Memory(store) => store.head(tenant, stream_id),
             Self::Sqlite(store) => store.head(tenant, stream_id),
+            Self::Postgres(store) => store.head(tenant, stream_id),
         }
     }
 
@@ -281,6 +285,7 @@ impl EventStore for BackendStore {
         match self {
             Self::Memory(store) => store.append(request),
             Self::Sqlite(store) => store.append(request),
+            Self::Postgres(store) => store.append(request),
         }
     }
 
@@ -288,6 +293,7 @@ impl EventStore for BackendStore {
         match self {
             Self::Memory(store) => store.audit_records(),
             Self::Sqlite(store) => store.audit_records(),
+            Self::Postgres(store) => store.audit_records(),
         }
     }
 
@@ -295,6 +301,7 @@ impl EventStore for BackendStore {
         match self {
             Self::Memory(store) => store.audit_records_for(tenant),
             Self::Sqlite(store) => store.audit_records_for(tenant),
+            Self::Postgres(store) => store.audit_records_for(tenant),
         }
     }
 
@@ -302,6 +309,7 @@ impl EventStore for BackendStore {
         match self {
             Self::Memory(store) => store.outbox(),
             Self::Sqlite(store) => store.outbox(),
+            Self::Postgres(store) => store.outbox(),
         }
     }
 
@@ -313,6 +321,7 @@ impl EventStore for BackendStore {
         match self {
             Self::Memory(store) => store.command_record(tenant, command_id),
             Self::Sqlite(store) => store.command_record(tenant, command_id),
+            Self::Postgres(store) => store.command_record(tenant, command_id),
         }
     }
 
@@ -324,6 +333,7 @@ impl EventStore for BackendStore {
         match self {
             Self::Memory(store) => store.decision_evidence(tenant, command_id),
             Self::Sqlite(store) => store.decision_evidence(tenant, command_id),
+            Self::Postgres(store) => store.decision_evidence(tenant, command_id),
         }
     }
 
@@ -331,6 +341,7 @@ impl EventStore for BackendStore {
         match self {
             Self::Memory(store) => store.resource_state(resource_id),
             Self::Sqlite(store) => store.resource_state(resource_id),
+            Self::Postgres(store) => store.resource_state(resource_id),
         }
     }
 
@@ -338,6 +349,7 @@ impl EventStore for BackendStore {
         match self {
             Self::Memory(store) => store.resource_states(),
             Self::Sqlite(store) => store.resource_states(),
+            Self::Postgres(store) => store.resource_states(),
         }
     }
 }
@@ -512,8 +524,11 @@ fn command_result_json(
 ///
 /// With `db_path`, commits are persisted by `SqliteEventStore` in one IMMEDIATE
 /// transaction (events, head, receipt, evidence, audit, outbox, resources).
-/// Without it the session is an ephemeral in-memory store for tests. The JSONL
-/// `journal_path` is an export-only format and is rejected as a write store.
+/// With `postgres_url`, the same commit contract is served by
+/// `PostgresEventStore` (schema must already be installed). Passing both is an
+/// error. Without either the session is an ephemeral in-memory store for
+/// tests. The JSONL `journal_path` is an export-only format and is rejected as
+/// a write store.
 #[pyclass]
 struct KernelSession {
     inner: Mutex<SessionInner>,
@@ -522,32 +537,45 @@ struct KernelSession {
 #[pymethods]
 impl KernelSession {
     #[new]
-    #[pyo3(signature = (db_path=None, journal_path=None, keyring_path=None, signing_key_path=None))]
+    #[pyo3(signature = (db_path=None, journal_path=None, keyring_path=None, signing_key_path=None, postgres_url=None))]
     fn new(
         db_path: Option<String>,
         journal_path: Option<String>,
         keyring_path: Option<String>,
         signing_key_path: Option<String>,
+        postgres_url: Option<String>,
     ) -> PyResult<Self> {
         if journal_path.is_some() {
             return Err(PyValueError::new_err(
-                "journal_path is an export-only format; authoritative commits require db_path (SQLite)",
+                "journal_path is an export-only format; authoritative commits require db_path (SQLite) or postgres_url (PostgreSQL)",
             ));
         }
-        let store = match db_path {
-            Some(path) => {
-                if path.trim().is_empty() {
-                    return Err(PyValueError::new_err("db_path must not be empty"));
-                }
-                let sqlite = if path == ":memory:" {
-                    SqliteEventStore::in_memory()
-                } else {
-                    SqliteEventStore::open(Path::new(&path))
-                }
-                .map_err(|e| PyValueError::new_err(format!("cannot open database {path}: {e}")))?;
-                BackendStore::Sqlite(sqlite)
+        if db_path.is_some() && postgres_url.is_some() {
+            return Err(PyValueError::new_err(
+                "pass exactly one authoritative store: db_path (SQLite) or postgres_url (PostgreSQL)",
+            ));
+        }
+        let store = if let Some(path) = db_path {
+            if path.trim().is_empty() {
+                return Err(PyValueError::new_err("db_path must not be empty"));
             }
-            None => BackendStore::Memory(InMemoryEventStore::new()),
+            let sqlite = if path == ":memory:" {
+                SqliteEventStore::in_memory()
+            } else {
+                SqliteEventStore::open(Path::new(&path))
+            }
+            .map_err(|e| PyValueError::new_err(format!("cannot open database {path}: {e}")))?;
+            BackendStore::Sqlite(sqlite)
+        } else if let Some(url) = postgres_url {
+            if url.trim().is_empty() {
+                return Err(PyValueError::new_err("postgres_url must not be empty"));
+            }
+            let postgres = PostgresEventStore::connect(&url).map_err(|e| {
+                PyValueError::new_err(format!("cannot connect to PostgreSQL store: {e}"))
+            })?;
+            BackendStore::Postgres(postgres)
+        } else {
+            BackendStore::Memory(InMemoryEventStore::new())
         };
         let keyring =
             match keyring_path {
@@ -992,4 +1020,120 @@ fn agentrsi_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
 /// Binding contract version checked by Python on load so a stale `.pyd`
 /// build (pre-tenant-namespace or pre-ADR-011) fails closed instead of being
 /// silently used.
-pub const KERNEL_CONTRACT_VERSION: &str = "adr-011-p2.0-tenant-audit-v5";
+pub const KERNEL_CONTRACT_VERSION: &str = "adr-011-p2.0-postgres-session-v6";
+#[cfg(all(test, feature = "postgres-integration"))]
+mod postgres_tests {
+    use super::*;
+    use agentrsi_governance::{AnchorSpec, TaskCommand};
+    use agentrsi_types::*;
+    use postgres::{Client, NoTls};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn test_url() -> String {
+        std::env::var("AGENTRSI_POSTGRES_TEST_URL")
+            .expect("postgres-integration requires AGENTRSI_POSTGRES_TEST_URL")
+    }
+
+    #[test]
+    fn kernel_session_uses_postgres_as_authoritative_store() {
+        pyo3::Python::initialize();
+        let admin_url = test_url();
+        let (base, _) = admin_url
+            .rsplit_once('/')
+            .expect("PostgreSQL test URL must include a database path");
+        let suffix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let db_name = format!("agentrsi_py_{}_{}", std::process::id(), suffix);
+        let db_url = format!("{base}/{db_name}");
+
+        let mut admin = Client::connect(&admin_url, NoTls).expect("connect admin database");
+        admin
+            .batch_execute(&format!("CREATE DATABASE \"{db_name}\""))
+            .expect("create test database");
+        {
+            let mut db_client = Client::connect(&db_url, NoTls).expect("connect test database");
+            agentrsi_store_postgres::install_schema(&mut db_client).expect("install schema");
+        }
+
+        let reference = PolicyRef {
+            policy_id: PolicyId::from_verified("adl-task-governance"),
+            version: PolicyVersion(1),
+            content_hash: Hash256::from_bytes([1; 32]),
+            ruleset_hash: Hash256::ZERO,
+        };
+        let anchor = AnchorSpec {
+            enforce_identity: false,
+            enforce_lineage: false,
+            enforce_circuit_breaker: false,
+            shared_resources: vec![],
+            ..Default::default()
+        };
+        let policy = anchor.to_policy_snapshot(reference.clone());
+        let policy_json = serde_json::to_string(&policy).unwrap();
+        let context = CommandContext {
+            command_id: CommandId::from_verified("cmd-pg-session-1"),
+            actor: ActorId::from_verified("planner"),
+            tenant: TenantId::from_verified("tenant-a"),
+            correlation_id: CorrelationId::from_verified("corr-1"),
+            causation_id: None,
+            supplied_timestamp: "2030-01-01T00:00:00Z".into(),
+            expected_version: StreamVersion(0),
+            policy_ref: reference,
+            request_hash: Hash256::ZERO,
+        };
+        let context_json = serde_json::to_string(&context).unwrap();
+        let command = TaskCommand::Create {
+            objective: "postgres authoritative session".into(),
+            required_capabilities: vec![],
+            parent_task_id: None,
+            priority: 0,
+            scope: "public".into(),
+            tenant: None,
+            input_ref: None,
+            db_ref: None,
+        };
+        let command_json = serde_json::to_string(&command).unwrap();
+
+        let session = KernelSession::new(None, None, None, None, Some(db_url.clone()))
+            .expect("open PostgreSQL kernel session");
+        let raw = session
+            .commit(
+                "task:pg-session",
+                &command_json,
+                &context_json,
+                &policy_json,
+                None,
+            )
+            .expect("commit through PostgreSQL session");
+        let result: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(result["outcome"], "accepted", "{result}");
+        assert_eq!(result["receipt"]["version"], 1);
+        drop(session);
+
+        // A fresh session/connection observes the committed stream.
+        let reopened = KernelSession::new(None, None, None, None, Some(db_url))
+            .expect("reopen PostgreSQL kernel session");
+        let head: serde_json::Value =
+            serde_json::from_str(&reopened.head_json("task:pg-session", "tenant-a").unwrap())
+                .unwrap();
+        assert_eq!(head["version"], 1, "{head}");
+        let events: serde_json::Value = serde_json::from_str(
+            &reopened
+                .stream_events_json("task:pg-session", "tenant-a")
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(events.as_array().unwrap().len(), 1, "{events}");
+        assert_eq!(events[0]["content"]["tenant"], "tenant-a");
+        drop(reopened);
+
+        let mut cleanup = Client::connect(&admin_url, NoTls).expect("connect admin cleanup");
+        cleanup
+            .batch_execute(&format!(
+                "DROP DATABASE IF EXISTS \"{db_name}\" WITH (FORCE)"
+            ))
+            .expect("drop test database");
+    }
+}
