@@ -195,9 +195,10 @@ command" (`Ok(None)`) from storage error. Locks use a poisoned-mutex error.
   cast `usize::MAX` (the session's unlimited read) to `i64` = -1, which
   PostgreSQL rejects as a negative `LIMIT`. It now clamps to `i64::MAX`.
 - CI: the `test` matrix runs clippy with `postgres-integration`; the
-  `postgres-store` job runs the feature-gated store suites (16 tests) and the
-  PyO3 PostgreSQL session test. The PyO3 test creates an isolated database,
-  installs the schema, commits, reopens the session and reads the stream.
+  `postgres-store` job runs the feature-gated store suites (16 tests), builds
+  the PyO3 binding, installs the schema with the `install_schema` example and
+  runs the live Python session smoke test. That smoke test commits the same
+  stream id under two tenants, reopens the session and reads both streams.
 - The standalone PostgreSQL `Cargo.lock` was removed; SBOM generation now
   reads the root workspace lock and the standalone SQLite lock. SBOM and
   signed release-manifest drill evidence were regenerated.

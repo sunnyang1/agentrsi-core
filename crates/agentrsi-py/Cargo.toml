@@ -22,11 +22,3 @@ agentrsi-runtime = { workspace = true }
 agentrsi-store-sqlite = { version = "0.1.0", path = "../agentrsi-store-sqlite" }
 serde_json = { workspace = true }
 pyo3 = { version = "0.29", features = ["extension-module", "abi3-py39"] }
-
-[features]
-# Enables the live-PostgreSQL KernelSession integration test. Opt-in so
-# `cargo test --workspace` does not require a database server.
-postgres-integration = []
-
-[dev-dependencies]
-postgres = { version = "0.19", default-features = false }

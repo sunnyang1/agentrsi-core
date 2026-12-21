@@ -350,8 +350,9 @@ All three are now fixed at the audit/CLI/checkpoint layer:
    an `agentrsi-py` path dependency). Its live-database test targets are
    gated by the `postgres-integration` Cargo feature so the ordinary
    `cargo test --workspace --all-targets` still needs no database server; the
-   `postgres-store` CI job runs the feature-gated store suite and a new PyO3
-   session integration test.
+   `postgres-store` CI job runs the feature-gated store suite and a live
+   Python PyO3 session smoke test (`test_postgres_session.py`) after building
+   the binding and installing the schema with the `install_schema` example.
 2. **Authoritative session.** `KernelSession` accepts `postgres_url` in
    addition to `db_path` (mutually exclusive). PostgreSQL writes go through
    the same `EventStore::append` transaction contract; a reopened session
@@ -362,15 +363,15 @@ All three are now fixed at the audit/CLI/checkpoint layer:
 3. **Bug found by the vertical path.** `PostgresEventStore::read_stream`
    cast `usize::MAX` to `i64` (-1), which PostgreSQL rejects as a negative
    `LIMIT`; the session's full-stream read exposed it. The limit is now
-   clamped to `i64::MAX`, and the PyO3 integration test exercises commit,
-   reopen and full stream read.
+   clamped to `i64::MAX`, and the live Python smoke test exercises two tenants
+   on the same stream id, commit, reopen and full stream read.
 4. **Supply chain.** The stale standalone PostgreSQL `Cargo.lock` is removed;
    the SBOM generator now reads the root workspace lock plus the standalone
    SQLite lock. SBOM and signed release-manifest drill evidence were
    regenerated deterministically (new SBOM SHA-256
    `82fb595be06e1ad2def583402378d3ef325dcd807d6e008b6058fea9f93b325b`).
-5. **Local gates.** 134 Rust / 20 SQLite / 16 PostgreSQL / 1 PyO3
-   PostgreSQL session / 99 Python (7 skipped) passed; shadow report zero
+5. **Local gates.** 134 Rust / 20 SQLite / 16 PostgreSQL / 1 live Python
+   PostgreSQL session smoke / 99 Python (7 skipped) passed; shadow report zero
    divergence; fmt, clippy and the static gates pass. This is a progress
    record: the trusted tenant-aware outbox consumer and
    SQLite→PostgreSQL replay migration remain open for full P2.0 acceptance.

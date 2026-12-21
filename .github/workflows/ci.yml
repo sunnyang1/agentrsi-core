@@ -261,9 +261,9 @@ jobs:
         run: cargo test --manifest-path crates/agentrsi-store-postgres/Cargo.toml --features postgres-integration
       - name: Test PostgreSQL authoritative PyO3 session
         run: |
-          LIBDIR=$(python -c "import sysconfig; print(sysconfig.get_config_var('LIBDIR'))")
-          LD_LIBRARY_PATH="$LIBDIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
-            cargo test -p agentrsi-py --features postgres-integration --lib
+          cargo build -p agentrsi-py
+          cargo run -p agentrsi-store-postgres --example install_schema -- "$AGENTRSI_POSTGRES_TEST_URL"
+          PYTHONPATH=$(python golden/binding_path.py) python crates/agentrsi-py/python/agentrsi_py/test_postgres_session.py
 
   supply-chain:
     runs-on: ubuntu-latest

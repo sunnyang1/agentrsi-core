@@ -146,7 +146,6 @@ dependencies = [
  "agentrsi-store-postgres",
  "agentrsi-store-sqlite",
  "agentrsi-types",
- "postgres",
  "pyo3",
  "serde_json",
 ]
