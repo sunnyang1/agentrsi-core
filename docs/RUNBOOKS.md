@@ -70,6 +70,7 @@ PYTHONPATH=/c/ars/pyimport FIDES/.venv/Scripts/python.exe -c \
 - 未知 `schema_version` 事件在 full 与 hash_only 下均返回 `unsupported`，`first_divergence.error_code = unsupported_schema_version`，不会按普通哈希不匹配或 pass 处理；
 - 租户隔离属存储契约：内存与 SQLite 均以 `(tenant, stream_id)` 为键、审计记录以 `(tenant, audit_id)` 命名空间隔离；他租户不能追加/读取/重放/折叠本租户流，两租户同 `command_id` 各自得到独立拒绝收据与审计；SQLite 旧库打开时自动从 `user_version=1` 迁移到 2（保留原有 tenant 与全部事件）；
 - 审计/CLI 流身份同为 `(tenant, stream_id)`：`audit verify` 报告显式带 `tenant` 并按租户分组；`replay` / `diff` / `export-proof` 在未指定 `--tenant` 且同流名跨租户出现时退出 1；`explain` 对跨租户事件 ID 冲突失败关闭（`--tenant` 可消除歧义），`export-proof` 只包含所选租户的事件哈希；历史事件哈希不重写；
+- 租户审计读取使用 `EventStore::audit_records_for(&TenantId)`；PyO3 导出 `KernelSession.audit_records_for_json(tenant)`，Python `KernelAuthority.audit_records(tenant=None)` 在有租户参数时返回该租户记录；PostgreSQL 同时依赖 RLS 与显式 `tenant_id` 过滤，owner/superuser 连接也不能通过该 API 泄漏其他租户审计；
 - 存储读取故障（SQLite 表缺失、行字节损坏、锁中毒）返回错误：Rust 为 `StorageUnavailable` / `Other`，Python 读方法抛 `ValueError`，`KernelSession.commit` 返回拒绝码 `StoreError`，绝不伪装成空集合或 `None`；
 - 资源占用/释放产生可审计事件：`resource.claimed` 先于 `task.claimed`，`resource.released` 先于 `task.validated` / `task.closed`，资源状态 `version` / `head_hash` 随流推进并纳入独立语义折叠校验；
 - 策略快照与事件 `policy_ref` 不一致时返回 `fail`、`first_divergence.error_code=policy_ref_mismatch`；

@@ -1184,6 +1184,10 @@ impl EventStore for PostgresEventStore {
         Ok(out)
     }
 
+    fn audit_records_for(&self, tenant: &TenantId) -> Result<Vec<AuditRecord>, AppendError> {
+        PostgresEventStore::audit_records_for(self, tenant)
+    }
+
     fn outbox(&self) -> Result<Vec<OutboxMessage>, AppendError> {
         let mut client = self
             .client

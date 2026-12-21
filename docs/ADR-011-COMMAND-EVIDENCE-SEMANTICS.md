@@ -315,7 +315,7 @@ plus the normal import path asserting equality.
   witness-signed tree heads. Independent witness custody, remote mirroring and
   gossip remain operational controls.
 - Still open (blueprint R5 ongoing): PostgreSQL multi-instance deployment and
-+  supply-chain signing/SBOM.
+  supply-chain signing/SBOM.
 
 ## 12. P0.4 tenant audit identity boundary (2026-12-21)
 

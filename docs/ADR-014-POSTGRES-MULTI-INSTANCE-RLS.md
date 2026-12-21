@@ -164,6 +164,20 @@ command" (`Ok(None)`) from storage error. Locks use a poisoned-mutex error.
   auth) runs the crate's full suite; the `test` matrix additionally runs
   `fmt --check` and `clippy -D warnings` for the standalone manifest.
 
+## 7. P2.0 progress: tenant-scoped audit API (2026-12-21)
+
+- `EventStore::audit_records_for(&TenantId)` is now part of the store trait
+  and is implemented by the memory, SQLite and PostgreSQL backends. The
+  PostgreSQL implementation keeps the explicit `tenant_id = $1` predicate in
+  addition to RLS.
+- PyO3 exports `KernelSession.audit_records_for_json(tenant)`; Python
+  `KernelAuthority.audit_records(tenant=None)` selects it when a tenant is
+  supplied and retains the global operator read otherwise.
+- Binding contract version is `adr-011-p2.0-tenant-audit-v5`.
+- Still open for full P2.0 acceptance: PostgreSQL authoritative PyO3/service
+  host integration, a trusted tenant-aware outbox consumer, and
+  SQLite→PostgreSQL replay migration.
+
 ## Consequences
 
 - Positive: authoritative store works across multiple application instances;

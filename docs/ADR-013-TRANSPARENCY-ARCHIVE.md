@@ -108,7 +108,7 @@ and `consistency` carries the verified growth proof plus prior tree head
 signature counts. A valid archive is a prerequisite: evidence checks do not run
 against a non-pass archive.
 
-+### Tenant-bound V3 archives (P0.4)
+### Tenant-bound V3 archives (P0.4)
 
 Two tenants may reuse the same `stream_id`, so a checkpoint stream head now
 carries the complete identity:

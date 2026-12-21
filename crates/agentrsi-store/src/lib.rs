@@ -44,6 +44,11 @@ pub trait EventStore: Send + Sync {
     /// empty collection (ADR-011 §11.2).
     fn audit_records(&self) -> Result<Vec<AuditRecord>, AppendError>;
 
+    /// Audit records owned by one tenant. Memory/SQLite key rows by
+    /// `(tenant, audit_id)`; PostgreSQL enforces the same boundary through
+    /// RLS and an explicit `tenant_id` predicate.
+    fn audit_records_for(&self, tenant: &TenantId) -> Result<Vec<AuditRecord>, AppendError>;
+
     fn outbox(&self) -> Result<Vec<OutboxMessage>, AppendError>;
 
     /// Recorded command processing result (accepted or rejected). A storage
@@ -80,7 +85,7 @@ struct StoreInner {
     heads: BTreeMap<(TenantId, StreamId), StreamHead>,
     commands: HashMap<(TenantId, CommandId), AppendReceipt>,
     decision_evidence: HashMap<(TenantId, CommandId), Vec<u8>>,
-    audit: Vec<AuditRecord>,
+    audit: Vec<(TenantId, AuditRecord)>,
     audit_bytes: HashMap<(TenantId, String), Vec<u8>>,
     outbox: Vec<OutboxMessage>,
     outbox_bytes: HashMap<String, Vec<u8>>,
@@ -409,7 +414,7 @@ impl EventStore for InMemoryEventStore {
                 std::collections::hash_map::Entry::Occupied(_) => false,
             };
             if inserted {
-                inner.audit.push(record.clone());
+                inner.audit.push((request.tenant.clone(), record.clone()));
             }
         }
         for message in &request.outbox {
@@ -468,7 +473,24 @@ impl EventStore for InMemoryEventStore {
             .inner
             .read()
             .map_err(|_| AppendError::StorageUnavailable)?;
-        Ok(inner.audit.clone())
+        Ok(inner
+            .audit
+            .iter()
+            .map(|(_, record)| record.clone())
+            .collect())
+    }
+
+    fn audit_records_for(&self, tenant: &TenantId) -> Result<Vec<AuditRecord>, AppendError> {
+        let inner = self
+            .inner
+            .read()
+            .map_err(|_| AppendError::StorageUnavailable)?;
+        Ok(inner
+            .audit
+            .iter()
+            .filter(|(owner, _)| owner == tenant)
+            .map(|(_, record)| record.clone())
+            .collect())
     }
 
     fn outbox(&self) -> Result<Vec<OutboxMessage>, AppendError> {

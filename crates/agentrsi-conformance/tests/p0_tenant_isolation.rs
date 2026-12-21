@@ -247,6 +247,16 @@ fn ar_ten_02_memory_same_command_id_rejections_have_isolated_receipts_and_audits
     );
     assert!(ids.iter().any(|id| id.contains("tenant-a")));
     assert!(ids.iter().any(|id| id.contains("tenant-b")));
+    for tenant in ["tenant-a", "tenant-b"] {
+        let scoped = store
+            .audit_records_for(&TenantId::from_verified(tenant))
+            .unwrap();
+        assert_eq!(scoped.len(), 1);
+        assert_eq!(
+            scoped[0].audit_id.as_str(),
+            format!("audit-{tenant}-cmd-reject-same")
+        );
+    }
 }
 
 #[test]

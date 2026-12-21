@@ -304,6 +304,13 @@ fn ar_ten_05_sqlite_same_command_id_rejection_audits_are_tenant_scoped() {
     let audits = store.audit_records().unwrap();
     assert_eq!(audits.len(), 2, "one audit record per tenant rejection");
     assert!(audits.iter().all(|a| a.audit_id.as_str() == "audit-shared"));
+    for tenant in ["tenant-a", "tenant-b"] {
+        let scoped = store
+            .audit_records_for(&TenantId::from_verified(tenant))
+            .unwrap();
+        assert_eq!(scoped.len(), 1);
+        assert_eq!(scoped[0].audit_id.as_str(), "audit-shared");
+    }
 }
 
 #[test]

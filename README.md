@@ -283,7 +283,7 @@ The blueprint's external-witness item is implemented as a verifiable archive rat
 4. **Gate record.** **126 Rust / 19 SQLite / 15 PostgreSQL / 98 Python (7 skipped)** passed, 0 failed; shadow report zero divergence; canonical digest `9608943e…b6c2` unchanged; regenerated kernel/checkpoint/transparency evidence has zero diff; SBOM `--check` pass; `check_licenses.py` pass (180 packages); cargo-deny `advisories ok, bans ok, licenses ok, sources ok` on all three manifests; supply-chain drill all assertions pass and evidence bytes are reproducible.
 5. **Not claimed closed.** Release workflow first real tag run, release-key HSM custody/rotation, PyO3 wheel signing/SBOM, GitHub-attestation independence, production PostgreSQL operations (superuser-free deployment, TLS, single-primary failover drill, data migration), and `RUSTSEC-2026-0620` until patched remain open. Cloud CI on push `e029521` (run `50642087173`) passed all five jobs - `test (ubuntu-latest)`, `test (windows-latest)`, `corpus-reproducibility`, `postgres-store`, `supply-chain`; details in `evidence/FAILOVER_DRILL.md` §8.4. FIDES `0aedb12` runs `50636116716` (CI) and `50636116625` (Compliance Ready Check) also passed.
 
-+#### 4.9 P0.4 tenant audit identity closure (2026-12-21)
+#### 4.9 P0.4 tenant audit identity closure (2026-12-21)
 
 Independent probes with two tenants reusing the same `stream_id`, version and
 event id (`evt-8c7ce380ca7a-1`) exposed three gaps outside storage isolation:
@@ -321,7 +321,27 @@ All three are now fixed at the audit/CLI/checkpoint layer:
 5. **Local gate record.** 134 Rust / 20 SQLite / 16 PostgreSQL / 98 Python
    (7 skipped) passed; shadow report zero divergence; `cargo fmt --check` and
    `clippy -D warnings` clean for the workspace and both standalone store
-   crates. Cloud CI for this change has not been observed yet.
+   crates. Cloud CI run `50713532594` passed all five jobs (`test` on Ubuntu
+   and Windows, `corpus-reproducibility`, `postgres-store`, `supply-chain`);
+   FIDES run `50713456212` also passed all jobs.
+
+#### 4.10 P2.0 progress: tenant-scoped audit API (2026-12-21)
+
+1. **Store contract.** `EventStore::audit_records_for(&TenantId)` is now part
+   of the trait and implemented by memory, SQLite and PostgreSQL. PostgreSQL
+   uses both RLS and an explicit `tenant_id = $1` predicate so owner/superuser
+   connections cannot leak through the tenant-scoped API.
+2. **Binding/Python.** `KernelSession.audit_records_for_json(tenant)` is
+   exported by PyO3; `KernelAuthority.audit_records(tenant=None)` uses it when
+   a tenant is supplied and preserves the global operator read otherwise.
+   Binding contract version is now `adr-011-p2.0-tenant-audit-v5`.
+3. **Tests.** Memory, SQLite and PostgreSQL tenant tests assert per-tenant
+   audit reads; the FIDES cross-tenant probe checks the binding method. Local
+   gate remains 134 Rust / 20 SQLite / 16 PostgreSQL / 98 Python (7 skipped),
+   shadow zero divergence.
+4. **Still open for full P2.0.** PostgreSQL as an authoritative PyO3/service
+   host, a trusted tenant-aware outbox consumer, and SQLite→PostgreSQL replay
+   migration. This entry is a progress record, not P2.0 acceptance.
 
 ---
 
@@ -558,7 +578,7 @@ Behavior guarantees:
 - **Tenant namespace:** the store contract keys streams, heads, events and snapshots by `(tenant, stream_id)` and audit records by `(tenant, audit_id)` in both memory and SQLite. `AppendRequest.tenant` must be non-empty and equal every event's `content.tenant`; foreign-tenant append/read/replay is rejected at the store layer. Rejection audit ids are deterministic per tenant (`audit-{tenant}-{command_id}`), so the same `command_id` in two tenants yields independent receipts and audit rows. `KernelSession` read helpers (`head_json`, `stream_events_json`, `state_json`) take an optional tenant argument defaulting to `research`. SQLite migrates legacy v1 rows to `PRAGMA user_version = 2` on open (rebuilding tables with tenant composite keys, preserving old `streams.tenant_id`).
 - **Signing and snapshot provenance (P1):** `KernelSession(signing_key_path=...)` loads `{"signer", "key_version", "private_key_hex"}`, validates it against the keyring, and signs every committed event (`signatures` with domain-separated Ed25519 over the event hash); `session.signing_enabled()` reports the mode. Snapshots are authenticated separately: `sign_snapshot` / `verify_snapshot_signature` bind `(stream_id, stream_version, head_hash)` in `SNAPSHOT_DOMAIN_V2` with a length-prefixed stream id, and `audit diff` enforces metadata + provenance in full mode.
 - **Read-fault semantics (P1):** store reads (`audit_records`, `outbox`, `command_record`, `decision_evidence`) return `Result`; errors surface as `StorageUnavailable` / `Other` in Rust and `ValueError` / rejected `StoreError` in Python, never as empty collections or `None`.
-- **Binding contract version:** `agentrsi_py.KERNEL_CONTRACT_VERSION` is exported by the PyO3 module and checked against `EXPECTED_KERNEL_CONTRACT_VERSION` in `FIDES/adl_lite/kernel_authority.py::load_kernel()`; a stale `.pyd` missing or mismatching the constant is refused instead of silently used (current value `adr-011-p0.4-tenant-audit-v4`).
+- **Binding contract version:** `agentrsi_py.KERNEL_CONTRACT_VERSION` is exported by the PyO3 module and checked against `EXPECTED_KERNEL_CONTRACT_VERSION` in `FIDES/adl_lite/kernel_authority.py::load_kernel()`; a stale `.pyd` missing or mismatching the constant is refused instead of silently used (current value `adr-011-p2.0-tenant-audit-v5`).
 - **Context snapshot:** `DecisionContextSnapshot` carries `schema_version`, `policy_revision`, `known_capabilities`, `known_parents`, `active_actors` and shared `resource_state`; the kernel's gate evaluation reads only this evidence (`decision_context`), validated against the decision policy. Booleans such as `allowed` are ignored.
 
 Production cutover contract:

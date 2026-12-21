@@ -1071,6 +1071,27 @@ impl EventStore for SqliteEventStore {
         Ok(out)
     }
 
+    fn audit_records_for(&self, tenant: &TenantId) -> Result<Vec<AuditRecord>, AppendError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppendError::StorageUnavailable)?;
+        let mut stmt = conn
+            .prepare("SELECT record_bytes FROM audit_records WHERE tenant_id = ?1 ORDER BY rowid")
+            .map_err(map_sqlite)?;
+        let rows = stmt
+            .query_map(params![tenant.as_str()], |row| row.get::<_, Vec<u8>>(0))
+            .map_err(map_sqlite)?;
+        let mut out = Vec::new();
+        for row in rows {
+            let bytes = row.map_err(map_sqlite)?;
+            let record = serde_json::from_slice::<AuditRecord>(&bytes)
+                .map_err(|e| AppendError::Other(format!("corrupt persisted audit record: {e}")))?;
+            out.push(record);
+        }
+        Ok(out)
+    }
+
     fn outbox(&self) -> Result<Vec<OutboxMessage>, AppendError> {
         let conn = self
             .conn

@@ -291,6 +291,13 @@ impl EventStore for BackendStore {
         }
     }
 
+    fn audit_records_for(&self, tenant: &TenantId) -> Result<Vec<AuditRecord>, AppendError> {
+        match self {
+            Self::Memory(store) => store.audit_records_for(tenant),
+            Self::Sqlite(store) => store.audit_records_for(tenant),
+        }
+    }
+
     fn outbox(&self) -> Result<Vec<OutboxMessage>, AppendError> {
         match self {
             Self::Memory(store) => store.outbox(),
@@ -864,6 +871,21 @@ impl KernelSession {
         serde_json::to_string(&records).map_err(|e| PyValueError::new_err(e.to_string()))
     }
 
+    /// audit_records_for_json(tenant) -> JSON list of that tenant's audit records
+    fn audit_records_for_json(&self, tenant: &str) -> PyResult<String> {
+        let tenant = TenantId::new(tenant)
+            .map_err(|e| PyValueError::new_err(format!("invalid tenant: {e}")))?;
+        let inner = self
+            .inner
+            .lock()
+            .map_err(|_| PyValueError::new_err("kernel session lock poisoned"))?;
+        let records = inner
+            .store
+            .audit_records_for(&tenant)
+            .map_err(|e| PyValueError::new_err(format!("store audit read failed: {e}")))?;
+        serde_json::to_string(&records).map_err(|e| PyValueError::new_err(e.to_string()))
+    }
+
     /// outbox_json() -> JSON list of committed outbox messages
     fn outbox_json(&self) -> PyResult<String> {
         let inner = self
@@ -970,4 +992,4 @@ fn agentrsi_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
 /// Binding contract version checked by Python on load so a stale `.pyd`
 /// build (pre-tenant-namespace or pre-ADR-011) fails closed instead of being
 /// silently used.
-pub const KERNEL_CONTRACT_VERSION: &str = "adr-011-p0.4-tenant-audit-v4";
+pub const KERNEL_CONTRACT_VERSION: &str = "adr-011-p2.0-tenant-audit-v5";
