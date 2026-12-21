@@ -376,6 +376,35 @@ All three are now fixed at the audit/CLI/checkpoint layer:
    record: the trusted tenant-aware outbox consumer and
    SQLite→PostgreSQL replay migration remain open for full P2.0 acceptance.
 
+#### 4.12 P2.0 progress: tenant-aware outbox consumer (2026-12-21)
+
+1. **Tenant outbox identity.** `OutboxMessage.tenant` is explicit and
+   persisted. SQLite (`user_version = 3`) and PostgreSQL (`SCHEMA_VERSION = 3`)
+   key outbox rows by `(tenant_id, message_id)` and add `claimed_by`. Legacy
+   v2 outbox rows are migrated on open/install only when the tenant can be
+   derived unambiguously from stream ownership or the tenant-prefixed message
+   id; ambiguous rows stay under the empty tenant and cannot be claimed by a
+   valid tenant.
+2. **Lease/ack API.** `EventStore` gains `outbox_for`, `claim_outbox`,
+   `ack_outbox` and `fail_outbox`. Claims increment attempt counts and move
+   `available_at` to the lease expiry; stale consumers cannot ack/release a
+   reclaimed message. Memory, SQLite and PostgreSQL implement the same
+   semantics (PostgreSQL uses `FOR UPDATE SKIP LOCKED`).
+3. **Runtime consumer.** `agentrsi_runtime::OutboxConsumer` leases one message
+   batch for one tenant, invokes a destination handler, acknowledges successes
+   and releases failures for retry. The existing single-writer service remains
+   unchanged.
+4. **Binding/Python.** PyO3 exports `outbox_for_json`, `claim_outbox_json`,
+   `ack_outbox` and `fail_outbox`; `KernelAuthority.outbox(tenant=None)`
+   selects the tenant-scoped read when requested. Binding contract version is
+   `adr-011-p2.0-outbox-v7`.
+5. **Tests.** Memory consumer lifecycle (`ar_ten_08`), SQLite/PostgreSQL
+   lease/ack/tenant isolation (`ar_st_06`, `pg_st_06`) and v2→v3 outbox
+   migrations (`ar_ten_09`, `pg_st_07`). Local gates: 135 Rust / 22 SQLite /
+   18 PostgreSQL / 1 live Python PostgreSQL session smoke / 99 Python
+   (7 skipped); shadow zero divergence; fmt and clippy pass.
+6. **Still open for full P2.0.** SQLite→PostgreSQL replay migration.
+
 ---
 
 ## Architecture as Landed
@@ -611,7 +640,7 @@ Behavior guarantees:
 - **Tenant namespace:** the store contract keys streams, heads, events and snapshots by `(tenant, stream_id)` and audit records by `(tenant, audit_id)` in both memory and SQLite. `AppendRequest.tenant` must be non-empty and equal every event's `content.tenant`; foreign-tenant append/read/replay is rejected at the store layer. Rejection audit ids are deterministic per tenant (`audit-{tenant}-{command_id}`), so the same `command_id` in two tenants yields independent receipts and audit rows. `KernelSession` read helpers (`head_json`, `stream_events_json`, `state_json`) take an optional tenant argument defaulting to `research`. SQLite migrates legacy v1 rows to `PRAGMA user_version = 2` on open (rebuilding tables with tenant composite keys, preserving old `streams.tenant_id`).
 - **Signing and snapshot provenance (P1):** `KernelSession(signing_key_path=...)` loads `{"signer", "key_version", "private_key_hex"}`, validates it against the keyring, and signs every committed event (`signatures` with domain-separated Ed25519 over the event hash); `session.signing_enabled()` reports the mode. Snapshots are authenticated separately: `sign_snapshot` / `verify_snapshot_signature` bind `(stream_id, stream_version, head_hash)` in `SNAPSHOT_DOMAIN_V2` with a length-prefixed stream id, and `audit diff` enforces metadata + provenance in full mode.
 - **Read-fault semantics (P1):** store reads (`audit_records`, `outbox`, `command_record`, `decision_evidence`) return `Result`; errors surface as `StorageUnavailable` / `Other` in Rust and `ValueError` / rejected `StoreError` in Python, never as empty collections or `None`.
-- **Binding contract version:** `agentrsi_py.KERNEL_CONTRACT_VERSION` is exported by the PyO3 module and checked against `EXPECTED_KERNEL_CONTRACT_VERSION` in `FIDES/adl_lite/kernel_authority.py::load_kernel()`; a stale `.pyd` missing or mismatching the constant is refused instead of silently used (current value `adr-011-p2.0-postgres-session-v6`).
+- **Binding contract version:** `agentrsi_py.KERNEL_CONTRACT_VERSION` is exported by the PyO3 module and checked against `EXPECTED_KERNEL_CONTRACT_VERSION` in `FIDES/adl_lite/kernel_authority.py::load_kernel()`; a stale `.pyd` missing or mismatching the constant is refused instead of silently used (current value `adr-011-p2.0-outbox-v7`).
 - **Context snapshot:** `DecisionContextSnapshot` carries `schema_version`, `policy_revision`, `known_capabilities`, `known_parents`, `active_actors` and shared `resource_state`; the kernel's gate evaluation reads only this evidence (`decision_context`), validated against the decision policy. Booleans such as `allowed` are ignored.
 
 Production cutover contract:

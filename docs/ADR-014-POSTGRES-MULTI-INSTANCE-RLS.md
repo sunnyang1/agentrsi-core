@@ -31,10 +31,10 @@ ordinary workspace test jobs do not need a database server.
 
 - `PostgresEventStore::connect(url)` connects and **validates** the installed
   schema version; it never migrates implicitly. If the version row is missing
-  or different from `SCHEMA_VERSION = 2`, the call fails with
+  or different from `SCHEMA_VERSION = 3`, the call fails with
   `PostgresStoreError::Schema`.
-- `install_schema(&mut Client)` creates the schema version 2 objects,
-  row-level security policies, the restricted `agentrsi_app` role and its
+- `install_schema(&mut Client)` creates the schema version 3 objects (upgrading
+  v2 outbox rows with tenant/lease columns), row-level security policies, the restricted `agentrsi_app` role and its
   grants. It is idempotent and must be run by the schema owner / migration
   role (a role allowed to `CREATE ROLE`, `ALTER TABLE`, `GRANT`).
 - Tables are prefixed `agentrsi_` so the database can be shared:
@@ -44,8 +44,9 @@ ordinary workspace test jobs do not need a database server.
   `agentrsi_policy_revisions`.
 - Column names, primary keys, uniqueness and nullability mirror the SQLite
   store: streams/events/commands/decision_evidence/audit_records/snapshots are
-  keyed by `(tenant_id, ...)`; `agentrsi_outbox` and
-  `agentrsi_resource_locks` are engine-global. `agentrsi_audit_records` and
+  keyed by `(tenant_id, ...)`; `agentrsi_outbox` is keyed by
+  `(tenant_id, message_id)` with an explicit lease owner;
+  `agentrsi_resource_locks` is engine-global. `agentrsi_audit_records` and
   `agentrsi_outbox` add `ord BIGSERIAL` to preserve the insertion order SQLite
   gets from `rowid`. Blobs are `BYTEA`, versions are `BIGINT`, hashes are hex
   `TEXT`.
@@ -204,6 +205,25 @@ command" (`Ok(None)`) from storage error. Locks use a poisoned-mutex error.
   signed release-manifest drill evidence were regenerated.
 - Still open for full P2.0 acceptance: a trusted tenant-aware outbox consumer
   and SQLite→PostgreSQL replay migration.
+
+## 9. P2.0 progress: tenant-aware outbox consumer (2026-12-21)
+
+- `OutboxMessage.tenant` is explicit and persisted. Schema version 3 keys
+  outbox rows by `(tenant_id, message_id)` and adds `claimed_by`; SQLite uses
+  `user_version = 3`. Legacy v2 outbox rows are migrated only when tenant
+  ownership is unambiguous (one stream owner or one tenant prefix); otherwise
+  they are parked under the empty tenant.
+- The `EventStore` trait exposes `outbox_for`, `claim_outbox`, `ack_outbox` and
+  `fail_outbox`. Memory, SQLite and PostgreSQL share lease/ack/fail semantics;
+  PostgreSQL claims with `FOR UPDATE SKIP LOCKED`.
+- `agentrsi_runtime::OutboxConsumer` leases a tenant batch, delegates delivery
+  to a handler, acknowledges success and releases failures for retry.
+- PyO3 exports `outbox_for_json`, `claim_outbox_json`, `ack_outbox` and
+  `fail_outbox`; `KernelAuthority.outbox(tenant=None)` exposes the tenant read.
+  Binding contract version is `adr-011-p2.0-outbox-v7`.
+- Tests cover memory consumer lifecycle, SQLite/PostgreSQL tenant lease
+  isolation and v2→v3 outbox migrations. Remaining P2.0 work is the
+  SQLite→PostgreSQL replay migration.
 
 ## Consequences
 

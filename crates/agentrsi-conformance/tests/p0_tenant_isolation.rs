@@ -4,7 +4,10 @@
 
 use agentrsi_engine::Aggregate;
 use agentrsi_governance::{AnchorSpec, TaskCommand, TaskState};
-use agentrsi_runtime::{execute_command_on_stream, CommandResult, EnvelopeFactory, RuntimeError};
+use agentrsi_runtime::{
+    execute_command_on_stream, CommandResult, EnvelopeFactory, OutboxBatch, OutboxConsumer,
+    RuntimeError,
+};
 use agentrsi_store::{EventStore, InMemoryEventStore};
 use agentrsi_types::*;
 
@@ -349,4 +352,80 @@ fn ar_ten_03_memory_store_layer_rejects_foreign_stream_append_and_read() {
         .head(&TenantId::from_verified("tenant-b"), &stream)
         .unwrap()
         .is_none());
+}
+
+#[test]
+fn ar_ten_08_memory_outbox_consumer_is_tenant_scoped_and_leased() {
+    let store = InMemoryEventStore::new();
+    let stream = StreamId::task("outbox-tenant");
+    let p = policy();
+    for (command_id, tenant) in [("cmd-a-create", "tenant-a"), ("cmd-b-create", "tenant-b")] {
+        let ctx = context(command_id, "planner", tenant, 0);
+        let result = exec(&store, tenant, &stream, create_cmd(), &ctx, &p).unwrap();
+        assert_eq!(result.outcome, CommandOutcome::Accepted);
+    }
+    let tenant_a = TenantId::from_verified("tenant-a");
+    let tenant_b = TenantId::from_verified("tenant-b");
+    let outbox_a = store.outbox_for(&tenant_a).unwrap();
+    let outbox_b = store.outbox_for(&tenant_b).unwrap();
+    assert_eq!(outbox_a.len(), 1);
+    assert_eq!(outbox_b.len(), 1);
+    assert_eq!(outbox_a[0].tenant, tenant_a);
+    assert_eq!(outbox_b[0].tenant, tenant_b);
+    assert_ne!(outbox_a[0].message_id, outbox_b[0].message_id);
+
+    let consumer = OutboxConsumer::new(&store, "consumer-a").unwrap();
+    let batch = OutboxBatch {
+        tenant: &tenant_a,
+        now: "2026-01-01T00:00:01Z",
+        lease_until: "2026-01-01T00:01:00Z",
+        retry_at: "2026-01-01T00:00:30Z",
+        limit: 10,
+    };
+    let report = consumer
+        .run_once(&batch, |message| {
+            assert_eq!(message.tenant, tenant_a);
+            Err("transient destination failure".into())
+        })
+        .unwrap();
+    assert_eq!(report.claimed, 1);
+    assert_eq!(report.failed, 1);
+    assert_eq!(report.published, 0);
+
+    let before_retry = OutboxBatch {
+        now: "2026-01-01T00:00:10Z",
+        ..batch
+    };
+    let report = consumer.run_once(&before_retry, |_| Ok(())).unwrap();
+    assert_eq!(report.claimed, 0);
+
+    let retry = OutboxBatch {
+        now: "2026-01-01T00:00:31Z",
+        ..batch
+    };
+    let report = consumer
+        .run_once(&retry, |message| {
+            assert_eq!(message.tenant, tenant_a);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(report.claimed, 1);
+    assert_eq!(report.published, 1);
+    assert_eq!(report.failed, 0);
+    // Tenant B's equally named stream/message remains pending and isolated.
+    assert_eq!(store.outbox_for(&tenant_b).unwrap().len(), 1);
+    assert_eq!(store.outbox_for(&tenant_a).unwrap().len(), 1);
+    let consumer_b = OutboxConsumer::new(&store, "consumer-b").unwrap();
+    let batch_b = OutboxBatch {
+        tenant: &tenant_b,
+        ..batch
+    };
+    let report = consumer_b
+        .run_once(&batch_b, |message| {
+            assert_eq!(message.tenant, tenant_b);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(report.claimed, 1);
+    assert_eq!(report.published, 1);
 }

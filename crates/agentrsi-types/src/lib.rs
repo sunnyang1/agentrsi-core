@@ -961,6 +961,10 @@ pub struct StreamHead {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct OutboxMessage {
+    /// Tenant that owns this message. Together with `message_id` this is the
+    /// outbox identity; persisted rows and the consumer API are tenant-scoped.
+    #[serde(default)]
+    pub tenant: TenantId,
     pub message_id: EventId,
     pub stream_id: StreamId,
     pub stream_version: StreamVersion,

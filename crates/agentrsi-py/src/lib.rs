@@ -26,7 +26,7 @@ use agentrsi_store_postgres::PostgresEventStore;
 use agentrsi_store_sqlite::SqliteEventStore;
 use agentrsi_types::{
     AppendError, AppendReceipt, AppendRequest, AuditRecord, CommandContext, CommandOutcome,
-    EventEnvelope, OutboxMessage, PolicySnapshot, ResourceState, StreamHead, StreamId,
+    EventEnvelope, EventId, OutboxMessage, PolicySnapshot, ResourceState, StreamHead, StreamId,
     StreamVersion, TenantId,
 };
 
@@ -310,6 +310,59 @@ impl EventStore for BackendStore {
             Self::Memory(store) => store.outbox(),
             Self::Sqlite(store) => store.outbox(),
             Self::Postgres(store) => store.outbox(),
+        }
+    }
+
+    fn outbox_for(&self, tenant: &TenantId) -> Result<Vec<OutboxMessage>, AppendError> {
+        match self {
+            Self::Memory(store) => store.outbox_for(tenant),
+            Self::Sqlite(store) => store.outbox_for(tenant),
+            Self::Postgres(store) => store.outbox_for(tenant),
+        }
+    }
+
+    fn claim_outbox(
+        &self,
+        tenant: &TenantId,
+        consumer_id: &str,
+        limit: usize,
+        now: &str,
+        lease_until: &str,
+    ) -> Result<Vec<OutboxMessage>, AppendError> {
+        match self {
+            Self::Memory(store) => store.claim_outbox(tenant, consumer_id, limit, now, lease_until),
+            Self::Sqlite(store) => store.claim_outbox(tenant, consumer_id, limit, now, lease_until),
+            Self::Postgres(store) => {
+                store.claim_outbox(tenant, consumer_id, limit, now, lease_until)
+            }
+        }
+    }
+
+    fn ack_outbox(
+        &self,
+        tenant: &TenantId,
+        message_id: &EventId,
+        consumer_id: &str,
+        at: &str,
+    ) -> Result<bool, AppendError> {
+        match self {
+            Self::Memory(store) => store.ack_outbox(tenant, message_id, consumer_id, at),
+            Self::Sqlite(store) => store.ack_outbox(tenant, message_id, consumer_id, at),
+            Self::Postgres(store) => store.ack_outbox(tenant, message_id, consumer_id, at),
+        }
+    }
+
+    fn fail_outbox(
+        &self,
+        tenant: &TenantId,
+        message_id: &EventId,
+        consumer_id: &str,
+        retry_at: &str,
+    ) -> Result<bool, AppendError> {
+        match self {
+            Self::Memory(store) => store.fail_outbox(tenant, message_id, consumer_id, retry_at),
+            Self::Sqlite(store) => store.fail_outbox(tenant, message_id, consumer_id, retry_at),
+            Self::Postgres(store) => store.fail_outbox(tenant, message_id, consumer_id, retry_at),
         }
     }
 
@@ -927,6 +980,87 @@ impl KernelSession {
         serde_json::to_string(&messages).map_err(|e| PyValueError::new_err(e.to_string()))
     }
 
+    /// outbox_for_json(tenant) -> JSON list of that tenant's outbox messages
+    fn outbox_for_json(&self, tenant: &str) -> PyResult<String> {
+        let tenant = TenantId::new(tenant)
+            .map_err(|e| PyValueError::new_err(format!("invalid tenant: {e}")))?;
+        let inner = self
+            .inner
+            .lock()
+            .map_err(|_| PyValueError::new_err("kernel session lock poisoned"))?;
+        let messages = inner
+            .store
+            .outbox_for(&tenant)
+            .map_err(|e| PyValueError::new_err(format!("store outbox read failed: {e}")))?;
+        serde_json::to_string(&messages).map_err(|e| PyValueError::new_err(e.to_string()))
+    }
+
+    /// claim_outbox_json(tenant, consumer_id, limit, now, lease_until)
+    fn claim_outbox_json(
+        &self,
+        tenant: &str,
+        consumer_id: &str,
+        limit: usize,
+        now: &str,
+        lease_until: &str,
+    ) -> PyResult<String> {
+        let tenant = TenantId::new(tenant)
+            .map_err(|e| PyValueError::new_err(format!("invalid tenant: {e}")))?;
+        let inner = self
+            .inner
+            .lock()
+            .map_err(|_| PyValueError::new_err("kernel session lock poisoned"))?;
+        let messages = inner
+            .store
+            .claim_outbox(&tenant, consumer_id, limit, now, lease_until)
+            .map_err(|e| PyValueError::new_err(format!("store outbox claim failed: {e}")))?;
+        serde_json::to_string(&messages).map_err(|e| PyValueError::new_err(e.to_string()))
+    }
+
+    /// ack_outbox(tenant, message_id, consumer_id, at) -> bool
+    fn ack_outbox(
+        &self,
+        tenant: &str,
+        message_id: &str,
+        consumer_id: &str,
+        at: &str,
+    ) -> PyResult<bool> {
+        let tenant = TenantId::new(tenant)
+            .map_err(|e| PyValueError::new_err(format!("invalid tenant: {e}")))?;
+        let message_id = EventId::new(message_id)
+            .map_err(|e| PyValueError::new_err(format!("invalid message id: {e}")))?;
+        let inner = self
+            .inner
+            .lock()
+            .map_err(|_| PyValueError::new_err("kernel session lock poisoned"))?;
+        inner
+            .store
+            .ack_outbox(&tenant, &message_id, consumer_id, at)
+            .map_err(|e| PyValueError::new_err(format!("store outbox ack failed: {e}")))
+    }
+
+    /// fail_outbox(tenant, message_id, consumer_id, retry_at) -> bool
+    fn fail_outbox(
+        &self,
+        tenant: &str,
+        message_id: &str,
+        consumer_id: &str,
+        retry_at: &str,
+    ) -> PyResult<bool> {
+        let tenant = TenantId::new(tenant)
+            .map_err(|e| PyValueError::new_err(format!("invalid tenant: {e}")))?;
+        let message_id = EventId::new(message_id)
+            .map_err(|e| PyValueError::new_err(format!("invalid message id: {e}")))?;
+        let inner = self
+            .inner
+            .lock()
+            .map_err(|_| PyValueError::new_err("kernel session lock poisoned"))?;
+        inner
+            .store
+            .fail_outbox(&tenant, &message_id, consumer_id, retry_at)
+            .map_err(|e| PyValueError::new_err(format!("store outbox fail failed: {e}")))
+    }
+
     /// state_json(stream_id, tenant="research") -> JSON folded from the Rust store
     #[pyo3(signature = (stream_id, tenant = "research"))]
     fn state_json(&self, stream_id: &str, tenant: &str) -> PyResult<String> {
@@ -1020,4 +1154,4 @@ fn agentrsi_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
 /// Binding contract version checked by Python on load so a stale `.pyd`
 /// build (pre-tenant-namespace or pre-ADR-011) fails closed instead of being
 /// silently used.
-pub const KERNEL_CONTRACT_VERSION: &str = "adr-011-p2.0-postgres-session-v6";
+pub const KERNEL_CONTRACT_VERSION: &str = "adr-011-p2.0-outbox-v7";

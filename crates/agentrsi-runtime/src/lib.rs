@@ -20,9 +20,11 @@ use agentrsi_types::{
 };
 use thiserror::Error;
 
+pub mod outbox;
 pub mod quota;
 pub mod saga;
 pub mod service;
+pub use outbox::{OutboxBatch, OutboxConsumer, OutboxRunReport};
 pub use quota::{QuotaError, QuotaLimits, QuotaRegistry, UsageCounters};
 pub use saga::{IdempotentConsumer, SagaState, SagaStepStatus};
 pub use service::{assert_tenant, KernelService, ServiceError};
@@ -546,6 +548,7 @@ where
                 .outbox_intents
                 .iter()
                 .map(|intent| OutboxMessage {
+                    tenant: context.tenant.clone(),
                     // Outbox identity is tenant-scoped even though the
                     // decision intent id only names the command.
                     message_id: EventId::from_verified(format!(

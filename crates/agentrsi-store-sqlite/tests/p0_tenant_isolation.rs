@@ -455,6 +455,85 @@ fn ar_ten_06_sqlite_legacy_v1_schema_migrates_into_tenant_namespace() {
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 2);
+    assert_eq!(version, 3);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn ar_ten_09_sqlite_v2_outbox_migrates_with_tenant_and_lease_columns() {
+    let mut path = std::env::temp_dir();
+    path.push(format!(
+        "agentrsi-outbox-mig-{}-{}.sqlite",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE streams (
+                tenant_id TEXT NOT NULL,
+                stream_id TEXT NOT NULL,
+                stream_type TEXT NOT NULL,
+                current_version INTEGER NOT NULL,
+                head_hash TEXT NOT NULL,
+                PRIMARY KEY (tenant_id, stream_id)
+            );
+            CREATE TABLE outbox (
+                message_id TEXT PRIMARY KEY,
+                stream_id TEXT NOT NULL,
+                stream_version INTEGER NOT NULL,
+                destination TEXT NOT NULL,
+                payload_bytes BLOB NOT NULL,
+                status TEXT NOT NULL,
+                attempt_count INTEGER NOT NULL,
+                available_at TEXT NOT NULL,
+                published_at TEXT
+            );
+            INSERT INTO streams VALUES ('tenant-a', 'task:migrated-outbox', 'task', 0, '00');
+            INSERT INTO streams VALUES ('tenant-b', 'task:migrated-outbox', 'task', 0, '00');
+            INSERT INTO outbox VALUES ('tenant-a:outbox-1', 'task:migrated-outbox', 1, 'dest', X'7b7d', 'pending', 0, '2026-01-01T00:00:00Z', NULL);
+            INSERT INTO outbox VALUES ('tenant-b:outbox-1', 'task:migrated-outbox', 1, 'dest', X'7b7d', 'pending', 0, '2026-01-01T00:00:00Z', NULL);
+            INSERT INTO outbox VALUES ('ambiguous-row', 'task:migrated-outbox', 1, 'dest', X'7b7d', 'pending', 0, '2026-01-01T00:00:00Z', NULL);
+            PRAGMA user_version = 2;",
+        )
+        .unwrap();
+    }
+    let store = SqliteEventStore::open(&path).unwrap();
+    let tenant_a = TenantId::from_verified("tenant-a");
+    let tenant_b = TenantId::from_verified("tenant-b");
+    let outbox_a = store.outbox_for(&tenant_a).unwrap();
+    let outbox_b = store.outbox_for(&tenant_b).unwrap();
+    assert_eq!(outbox_a.len(), 1);
+    assert_eq!(outbox_a[0].message_id.as_str(), "tenant-a:outbox-1");
+    assert_eq!(outbox_b.len(), 1);
+    assert_eq!(outbox_b[0].message_id.as_str(), "tenant-b:outbox-1");
+    assert_eq!(store.outbox().unwrap().len(), 3);
+    assert!(store
+        .outbox()
+        .unwrap()
+        .iter()
+        .any(|message| message.message_id.as_str() == "ambiguous-row"
+            && message.tenant.as_str().is_empty()));
+    assert_eq!(
+        store
+            .claim_outbox(
+                &tenant_a,
+                "consumer-a",
+                10,
+                "2026-01-01T00:00:01Z",
+                "2026-01-01T00:01:00Z",
+            )
+            .unwrap()
+            .len(),
+        1
+    );
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let version: i64 = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 3);
     let _ = std::fs::remove_file(&path);
 }

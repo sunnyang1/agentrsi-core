@@ -727,3 +727,183 @@ fn pg_st_04_receipts_evidence_and_audit_chain_are_complete() {
         .unwrap()
         .is_empty());
 }
+
+#[test]
+fn pg_st_07_v2_outbox_migrates_to_tenant_scoped_leases() {
+    let db = TestDb::new("outboxmig");
+    let mut owner = postgres::Client::connect(&db.url, postgres::NoTls).unwrap();
+    owner
+        .batch_execute(
+            "DROP TABLE agentrsi_outbox;
+             CREATE TABLE agentrsi_outbox (
+                 ord BIGSERIAL NOT NULL,
+                 message_id TEXT PRIMARY KEY,
+                 stream_id TEXT NOT NULL,
+                 stream_version BIGINT NOT NULL,
+                 destination TEXT NOT NULL,
+                 payload_bytes BYTEA NOT NULL,
+                 status TEXT NOT NULL,
+                 attempt_count BIGINT NOT NULL,
+                 available_at TEXT NOT NULL,
+                 published_at TEXT
+             );
+             UPDATE agentrsi_schema SET version = 2 WHERE id = 1;
+             INSERT INTO agentrsi_streams (tenant_id, stream_id, stream_type, current_version, head_hash) VALUES
+                 ('tenant-a', 'task:migrated-pg-outbox', 'task', 0, repeat('0', 64)),
+                 ('tenant-b', 'task:migrated-pg-outbox', 'task', 0, repeat('0', 64));
+             INSERT INTO agentrsi_outbox (message_id, stream_id, stream_version, destination, payload_bytes, status, attempt_count, available_at) VALUES
+                 ('tenant-a:outbox-1', 'task:migrated-pg-outbox', 1, 'dest', decode('7b7d', 'hex'), 'pending', 0, '2026-01-01T00:00:00Z'),
+                 ('tenant-b:outbox-1', 'task:migrated-pg-outbox', 1, 'dest', decode('7b7d', 'hex'), 'pending', 0, '2026-01-01T00:00:00Z'),
+                 ('ambiguous-row', 'task:migrated-pg-outbox', 1, 'dest', decode('7b7d', 'hex'), 'pending', 0, '2026-01-01T00:00:00Z');",
+        )
+        .unwrap();
+    agentrsi_store_postgres::install_schema(&mut owner).unwrap();
+    let version: i64 = owner
+        .query_one("SELECT version FROM agentrsi_schema WHERE id = 1", &[])
+        .unwrap()
+        .get(0);
+    assert_eq!(version, agentrsi_store_postgres::SCHEMA_VERSION);
+    let store = db.store();
+    let tenant_a = tenant("tenant-a");
+    let tenant_b = tenant("tenant-b");
+    let out_a = store.outbox_for(&tenant_a).unwrap();
+    let out_b = store.outbox_for(&tenant_b).unwrap();
+    assert_eq!(out_a.len(), 1);
+    assert_eq!(out_a[0].message_id.as_str(), "tenant-a:outbox-1");
+    assert_eq!(out_b.len(), 1);
+    assert_eq!(out_b[0].message_id.as_str(), "tenant-b:outbox-1");
+    let all = store.outbox().unwrap();
+    assert_eq!(all.len(), 3);
+    assert!(all.iter().any(|message| {
+        message.message_id.as_str() == "ambiguous-row" && message.tenant.as_str().is_empty()
+    }));
+    let claimed = store
+        .claim_outbox(
+            &tenant_a,
+            "consumer-a",
+            10,
+            "2026-01-01T00:00:01Z",
+            "2026-01-01T00:01:00Z",
+        )
+        .unwrap();
+    assert_eq!(claimed.len(), 1);
+}
+
+#[test]
+fn pg_st_06_outbox_is_tenant_scoped_and_leased() {
+    let db = TestDb::new("outbox");
+    let store = db.store();
+    let stream = StreamId::task("outbox-shared");
+    let tenant_a = tenant("tenant-a");
+    let tenant_b = tenant("tenant-b");
+
+    for (tenant_id, command, event_id) in [
+        (&tenant_a, "cmd-a", "evt-a-1"),
+        (&tenant_b, "cmd-b", "evt-b-1"),
+    ] {
+        let mut message = outbox_message(
+            "outbox-shared",
+            &stream,
+            1,
+            serde_json::json!({"owner": tenant_id.as_str()}),
+        );
+        message.tenant = tenant_id.clone();
+        let mut request = accepted_request(
+            &stream,
+            tenant_id.as_str(),
+            "planner",
+            command,
+            0,
+            vec![event_for_tenant(
+                tenant_id.as_str(),
+                &stream,
+                1,
+                command,
+                created_payload("tenant outbox"),
+                None,
+                event_id,
+            )],
+        );
+        request.outbox = vec![message];
+        store.append(request).unwrap();
+    }
+
+    assert_eq!(store.outbox_for(&tenant_a).unwrap().len(), 1);
+    assert_eq!(store.outbox_for(&tenant_b).unwrap().len(), 1);
+    let claimed = store
+        .claim_outbox(
+            &tenant_a,
+            "consumer-a",
+            10,
+            "2026-01-01T00:00:01Z",
+            "2026-01-01T00:01:00Z",
+        )
+        .unwrap();
+    assert_eq!(claimed.len(), 1);
+    assert_eq!(claimed[0].tenant, tenant_a);
+    let message_id = claimed[0].message_id.clone();
+    assert!(!store
+        .ack_outbox(&tenant_a, &message_id, "consumer-b", "2026-01-01T00:00:03Z")
+        .unwrap());
+    assert!(store
+        .fail_outbox(&tenant_a, &message_id, "consumer-a", "2026-01-01T00:00:30Z",)
+        .unwrap());
+    assert!(store
+        .claim_outbox(
+            &tenant_a,
+            "consumer-b",
+            10,
+            "2026-01-01T00:00:10Z",
+            "2026-01-01T00:02:00Z",
+        )
+        .unwrap()
+        .is_empty());
+    let retried = store
+        .claim_outbox(
+            &tenant_a,
+            "consumer-b",
+            10,
+            "2026-01-01T00:00:31Z",
+            "2026-01-01T00:02:00Z",
+        )
+        .unwrap();
+    assert_eq!(retried.len(), 1);
+    assert!(store
+        .ack_outbox(
+            &tenant_a,
+            &retried[0].message_id,
+            "consumer-b",
+            "2026-01-01T00:00:32Z",
+        )
+        .unwrap());
+    assert_eq!(store.outbox_for(&tenant_b).unwrap().len(), 1);
+
+    let claimed_b = store
+        .claim_outbox(
+            &tenant_b,
+            "consumer-c",
+            10,
+            "2026-01-01T00:00:01Z",
+            "2026-01-01T00:01:00Z",
+        )
+        .unwrap();
+    assert_eq!(claimed_b.len(), 1);
+    let reclaimed = store
+        .claim_outbox(
+            &tenant_b,
+            "consumer-d",
+            10,
+            "2026-01-01T00:01:01Z",
+            "2026-01-01T00:02:00Z",
+        )
+        .unwrap();
+    assert_eq!(reclaimed.len(), 1);
+    assert!(!store
+        .ack_outbox(
+            &tenant_b,
+            &claimed_b[0].message_id,
+            "consumer-c",
+            "2026-01-01T00:01:02Z",
+        )
+        .unwrap());
+}

@@ -138,6 +138,7 @@ pub fn outbox_message(
     payload: serde_json::Value,
 ) -> OutboxMessage {
     OutboxMessage {
+        tenant: TenantId::from_verified("research"),
         message_id: EventId::from_verified(message_id),
         stream_id: stream.clone(),
         stream_version: StreamVersion(stream_version),

@@ -14,14 +14,25 @@ use agentrsi_crypto::{sha256, verify_event_hash};
 use agentrsi_store::EventStore;
 use agentrsi_types::{
     AppendError, AppendReceipt, AppendRequest, AuditRecord, CommandId, CommandOutcome,
-    EventEnvelope, EventPayload, Hash256, OutboxMessage, PolicyRef, Rejection, ResourceState,
-    SchemaVersion, StreamHead, StreamId, StreamVersion, TenantId,
+    EventEnvelope, EventId, EventPayload, Hash256, OutboxMessage, PolicyRef, Rejection,
+    ResourceState, SchemaVersion, StreamHead, StreamId, StreamVersion, TenantId,
 };
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use thiserror::Error;
 
 /// (version, state bytes, state hash, head event hash)
 type SnapshotRow = (StreamVersion, Vec<u8>, Hash256, Hash256);
+type LegacyOutboxRow = (
+    String,
+    String,
+    i64,
+    String,
+    Vec<u8>,
+    String,
+    i64,
+    String,
+    Option<String>,
+);
 
 const AUDIT_RECORD_DOMAIN: &[u8] = b"AgentRSI/audit-record/v2\0";
 
@@ -131,7 +142,8 @@ impl SqliteEventStore {
                 UNIQUE (tenant_id, stream_id, sequence)
             );
             CREATE TABLE IF NOT EXISTS outbox (
-                message_id TEXT PRIMARY KEY,
+                tenant_id TEXT NOT NULL,
+                message_id TEXT NOT NULL,
                 stream_id TEXT NOT NULL,
                 stream_version INTEGER NOT NULL,
                 destination TEXT NOT NULL,
@@ -139,7 +151,9 @@ impl SqliteEventStore {
                 status TEXT NOT NULL,
                 attempt_count INTEGER NOT NULL,
                 available_at TEXT NOT NULL,
-                published_at TEXT
+                claimed_by TEXT,
+                published_at TEXT,
+                PRIMARY KEY (tenant_id, message_id)
             );
             CREATE TABLE IF NOT EXISTS resource_locks (
                 resource_id TEXT PRIMARY KEY,
@@ -184,6 +198,19 @@ impl SqliteEventStore {
             })?
             .filter_map(Result::ok)
             .any(|(name, pk)| name == "tenant_id" && pk == 0);
+        let legacy_outbox = {
+            let mut stmt = conn.prepare("PRAGMA table_info(outbox)")?;
+            let mut rows = stmt.query([])?;
+            let mut has_table = false;
+            let mut has_tenant = false;
+            while let Some(row) = rows.next()? {
+                has_table = true;
+                if row.get::<_, String>(1)? == "tenant_id" {
+                    has_tenant = true;
+                }
+            }
+            has_table && !has_tenant
+        };
         let tx = conn.transaction()?;
         if legacy_v1 {
             tx.execute_batch(
@@ -192,6 +219,9 @@ impl SqliteEventStore {
                  ALTER TABLE audit_records RENAME TO audit_records_legacy_v1;
                  ALTER TABLE snapshots RENAME TO snapshots_legacy_v1;",
             )?;
+        }
+        if legacy_outbox {
+            tx.execute_batch("ALTER TABLE outbox RENAME TO outbox_legacy_v2;")?;
         }
         tx.execute_batch(SCHEMA_SQL)?;
         if legacy_v1 {
@@ -213,7 +243,82 @@ impl SqliteEventStore {
                  DROP TABLE streams_legacy_v1;",
             )?;
         }
-        tx.execute_batch("PRAGMA user_version = 2;")?;
+        if legacy_outbox {
+            let rows: Vec<LegacyOutboxRow> = {
+                let mut stmt = tx.prepare(
+                    "SELECT message_id, stream_id, stream_version, destination, payload_bytes, status, attempt_count, available_at, published_at FROM outbox_legacy_v2 ORDER BY rowid",
+                )?;
+                let mapped = stmt.query_map([], |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                        row.get(7)?,
+                        row.get(8)?,
+                    ))
+                })?;
+                mapped.collect::<Result<Vec<_>, _>>()?
+            };
+            for (
+                message_id,
+                stream_id,
+                stream_version,
+                destination,
+                payload_bytes,
+                status,
+                attempt_count,
+                available_at,
+                published_at,
+            ) in rows
+            {
+                let tenants: Vec<String> = {
+                    let mut stmt = tx.prepare(
+                        "SELECT DISTINCT tenant_id FROM streams WHERE stream_id = ?1 ORDER BY tenant_id",
+                    )?;
+                    let mapped = stmt.query_map(params![stream_id], |row| row.get(0))?;
+                    mapped.collect::<Result<Vec<String>, _>>()?
+                };
+                // Legacy rows have no tenant column. Only accept an
+                // unambiguous owner (one stream owner, or exactly one tenant
+                // prefix in the runtime-generated message id); otherwise keep
+                // the row under the empty tenant so no valid tenant can
+                // claim it by accident.
+                let tenant = if tenants.len() == 1 {
+                    tenants[0].clone()
+                } else {
+                    let matches: Vec<&String> = tenants
+                        .iter()
+                        .filter(|tenant| message_id.starts_with(&format!("{tenant}:")))
+                        .collect();
+                    if matches.len() == 1 {
+                        matches[0].clone()
+                    } else {
+                        String::new()
+                    }
+                };
+                tx.execute(
+                    "INSERT INTO outbox (tenant_id, message_id, stream_id, stream_version, destination, payload_bytes, status, attempt_count, available_at, claimed_by, published_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, ?10)",
+                    params![
+                        tenant,
+                        message_id,
+                        stream_id,
+                        stream_version,
+                        destination,
+                        payload_bytes,
+                        status,
+                        attempt_count,
+                        available_at,
+                        published_at,
+                    ],
+                )?;
+            }
+            tx.execute_batch("DROP TABLE outbox_legacy_v2;")?;
+        }
+        tx.execute_batch("PRAGMA user_version = 3;")?;
         tx.commit()?;
         Ok(())
     }
@@ -576,6 +681,9 @@ fn validate_request(tx: &Transaction<'_>, request: &AppendRequest) -> Result<(),
     let mut pending_outbox: std::collections::BTreeMap<String, Vec<u8>> =
         std::collections::BTreeMap::new();
     for message in &request.outbox {
+        if message.tenant != request.tenant {
+            return Err(AppendError::InvalidChain);
+        }
         if message.stream_id != request.stream_id {
             return Err(AppendError::InvalidChain);
         }
@@ -590,8 +698,8 @@ fn validate_request(tx: &Transaction<'_>, request: &AppendRequest) -> Result<(),
             serde_json::to_vec(&canonical).map_err(|e| AppendError::Other(e.to_string()))?;
         if let Some(existing) = tx
             .query_row(
-                "SELECT stream_id, stream_version, destination, payload_bytes FROM outbox WHERE message_id = ?1",
-                params![message.message_id.as_str()],
+                "SELECT stream_id, stream_version, destination, payload_bytes FROM outbox WHERE tenant_id = ?1 AND message_id = ?2",
+                params![request.tenant.as_str(), message.message_id.as_str()],
                 |row| {
                     Ok((
                         row.get::<_, String>(0)?,
@@ -833,8 +941,8 @@ fn append_in_transaction(
     for message in &request.outbox {
         let exists: Option<i64> = tx
             .query_row(
-                "SELECT 1 FROM outbox WHERE message_id = ?1",
-                params![message.message_id.as_str()],
+                "SELECT 1 FROM outbox WHERE tenant_id = ?1 AND message_id = ?2",
+                params![request.tenant.as_str(), message.message_id.as_str()],
                 |row| row.get(0),
             )
             .optional()
@@ -845,8 +953,9 @@ fn append_in_transaction(
         let payload = serde_json::to_vec(&message.payload)
             .map_err(|_| AppendError::Other("serialize".into()))?;
         tx.execute(
-            "INSERT INTO outbox (message_id, stream_id, stream_version, destination, payload_bytes, status, attempt_count, available_at) VALUES (?1, ?2, ?3, ?4, ?5, 'pending', 0, ?6)",
+            "INSERT INTO outbox (tenant_id, message_id, stream_id, stream_version, destination, payload_bytes, status, attempt_count, available_at, claimed_by) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', 0, ?7, NULL)",
             params![
+                request.tenant.as_str(),
                 message.message_id.as_str(),
                 message.stream_id.as_str(),
                 message.stream_version.0 as i64,
@@ -1099,7 +1208,7 @@ impl EventStore for SqliteEventStore {
             .map_err(|_| AppendError::StorageUnavailable)?;
         let mut stmt = conn
             .prepare(
-                "SELECT message_id, stream_id, stream_version, destination, payload_bytes FROM outbox ORDER BY rowid",
+                "SELECT tenant_id, message_id, stream_id, stream_version, destination, payload_bytes FROM outbox ORDER BY rowid",
             )
             .map_err(map_sqlite)?;
         let rows = stmt
@@ -1107,19 +1216,21 @@ impl EventStore for SqliteEventStore {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
-                    row.get::<_, i64>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, Vec<u8>>(4)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, Vec<u8>>(5)?,
                 ))
             })
             .map_err(map_sqlite)?;
         let mut out = Vec::new();
         for row in rows {
-            let (id, stream, version, destination, payload) = row.map_err(map_sqlite)?;
+            let (tenant, id, stream, version, destination, payload) = row.map_err(map_sqlite)?;
             let payload = serde_json::from_slice::<serde_json::Value>(&payload).map_err(|e| {
                 AppendError::Other(format!("corrupt persisted outbox payload {id}: {e}"))
             })?;
             out.push(OutboxMessage {
+                tenant: TenantId::from_verified(tenant),
                 message_id: agentrsi_types::EventId::from_verified(id),
                 stream_id: StreamId::from_verified(stream),
                 stream_version: StreamVersion(version as u64),
@@ -1128,6 +1239,147 @@ impl EventStore for SqliteEventStore {
             });
         }
         Ok(out)
+    }
+
+    fn outbox_for(&self, tenant: &TenantId) -> Result<Vec<OutboxMessage>, AppendError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppendError::StorageUnavailable)?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT tenant_id, message_id, stream_id, stream_version, destination, payload_bytes FROM outbox WHERE tenant_id = ?1 ORDER BY rowid",
+            )
+            .map_err(map_sqlite)?;
+        let rows = stmt
+            .query_map(params![tenant.as_str()], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, Vec<u8>>(5)?,
+                ))
+            })
+            .map_err(map_sqlite)?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (owner, id, stream, version, destination, payload) = row.map_err(map_sqlite)?;
+            let payload = serde_json::from_slice::<serde_json::Value>(&payload).map_err(|e| {
+                AppendError::Other(format!("corrupt persisted outbox payload {id}: {e}"))
+            })?;
+            out.push(OutboxMessage {
+                tenant: TenantId::from_verified(owner),
+                message_id: EventId::from_verified(id),
+                stream_id: StreamId::from_verified(stream),
+                stream_version: StreamVersion(version as u64),
+                destination,
+                payload,
+            });
+        }
+        Ok(out)
+    }
+
+    fn claim_outbox(
+        &self,
+        tenant: &TenantId,
+        consumer_id: &str,
+        limit: usize,
+        now: &str,
+        lease_until: &str,
+    ) -> Result<Vec<OutboxMessage>, AppendError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppendError::StorageUnavailable)?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(map_sqlite)?;
+        let limit_i = i64::try_from(limit).unwrap_or(i64::MAX);
+        let rows: Vec<(String, String, i64, String, Vec<u8>)> = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT message_id, stream_id, stream_version, destination, payload_bytes FROM outbox WHERE tenant_id = ?1 AND status IN ('pending', 'claimed') AND available_at <= ?2 ORDER BY rowid LIMIT ?3",
+                )
+                .map_err(map_sqlite)?;
+            let mapped = stmt
+                .query_map(params![tenant.as_str(), now, limit_i], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, i64>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, Vec<u8>>(4)?,
+                    ))
+                })
+                .map_err(map_sqlite)?;
+            mapped.collect::<Result<Vec<_>, _>>().map_err(map_sqlite)?
+        };
+        let mut out = Vec::with_capacity(rows.len());
+        for (id, stream, version, destination, payload) in rows {
+            tx.execute(
+                "UPDATE outbox SET status = 'claimed', attempt_count = attempt_count + 1, available_at = ?1, claimed_by = ?2 WHERE tenant_id = ?3 AND message_id = ?4",
+                params![lease_until, consumer_id, tenant.as_str(), id.as_str()],
+            )
+            .map_err(map_sqlite)?;
+            let payload = serde_json::from_slice::<serde_json::Value>(&payload).map_err(|e| {
+                AppendError::Other(format!("corrupt persisted outbox payload {id}: {e}"))
+            })?;
+            out.push(OutboxMessage {
+                tenant: tenant.clone(),
+                message_id: EventId::from_verified(id),
+                stream_id: StreamId::from_verified(stream),
+                stream_version: StreamVersion(version as u64),
+                destination,
+                payload,
+            });
+        }
+        tx.commit().map_err(map_sqlite)?;
+        Ok(out)
+    }
+
+    fn ack_outbox(
+        &self,
+        tenant: &TenantId,
+        message_id: &EventId,
+        consumer_id: &str,
+        at: &str,
+    ) -> Result<bool, AppendError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppendError::StorageUnavailable)?;
+        let changed = conn
+            .execute(
+                "UPDATE outbox SET status = 'published', published_at = COALESCE(published_at, ?1), claimed_by = NULL WHERE tenant_id = ?2 AND message_id = ?3 AND ((status = 'claimed' AND claimed_by = ?4) OR status = 'published')",
+                params![at, tenant.as_str(), message_id.as_str(), consumer_id],
+            )
+            .map_err(map_sqlite)?;
+        Ok(changed > 0)
+    }
+
+    fn fail_outbox(
+        &self,
+        tenant: &TenantId,
+        message_id: &EventId,
+        consumer_id: &str,
+        retry_at: &str,
+    ) -> Result<bool, AppendError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppendError::StorageUnavailable)?;
+        let changed = conn
+            .execute(
+                "UPDATE outbox SET status = 'pending', available_at = ?1, claimed_by = NULL WHERE tenant_id = ?2 AND message_id = ?3 AND status = 'claimed' AND claimed_by = ?4",
+                params![retry_at, tenant.as_str(), message_id.as_str(), consumer_id],
+            )
+            .map_err(map_sqlite)?;
+        Ok(changed > 0)
     }
 
     fn command_record(
@@ -1374,6 +1626,7 @@ mod tests {
             events: vec![envelope(stream, 1, "cmd-1")],
             audit_records: vec![],
             outbox: vec![OutboxMessage {
+                tenant: TenantId::from_verified("research"),
                 message_id: EventId::from_verified("msg-1"),
                 stream_id: stream.clone(),
                 stream_version: StreamVersion(1),

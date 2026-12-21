@@ -754,3 +754,172 @@ fn ar_st_04_command_record_evidence_and_audit_chain_are_complete() {
         assert_eq!(record.recorded_at, row.5);
     }
 }
+
+fn event_for_tenant(
+    tenant: &TenantId,
+    stream: &StreamId,
+    version: u64,
+    command_id: &str,
+) -> EventEnvelope {
+    let mut event = event(
+        stream,
+        version,
+        command_id,
+        created_payload("tenant outbox"),
+        None,
+    );
+    event.content.tenant = tenant.clone();
+    event.hash = agentrsi_crypto::event_hash_v2(&event.content).unwrap();
+    event
+}
+
+#[test]
+fn ar_st_06_sqlite_outbox_is_tenant_scoped_and_leased() {
+    let store = SqliteEventStore::in_memory().unwrap();
+    let stream = StreamId::task("outbox-shared");
+    let tenant_a = TenantId::from_verified("tenant-a");
+    let tenant_b = TenantId::from_verified("tenant-b");
+
+    for (tenant, command) in [(&tenant_a, "cmd-a"), (&tenant_b, "cmd-b")] {
+        let mut message = outbox_message(
+            "outbox-shared",
+            &stream,
+            1,
+            serde_json::json!({"owner": tenant.as_str()}),
+        );
+        message.tenant = tenant.clone();
+        let mut request = accepted_request(
+            &stream,
+            tenant.as_str(),
+            "planner",
+            command,
+            0,
+            vec![event_for_tenant(tenant, &stream, 1, command)],
+        );
+        request.outbox = vec![message];
+        store.append(request).unwrap();
+    }
+
+    assert_eq!(store.outbox_for(&tenant_a).unwrap().len(), 1);
+    assert_eq!(
+        store.outbox_for(&tenant_b).unwrap().len(),
+        1,
+        "all outbox rows: {:?}",
+        store.outbox().unwrap()
+    );
+    assert_eq!(store.outbox().unwrap().len(), 2);
+
+    let claimed = store
+        .claim_outbox(
+            &tenant_a,
+            "consumer-a",
+            10,
+            "2026-01-01T00:00:01Z",
+            "2026-01-01T00:01:00Z",
+        )
+        .unwrap();
+    assert_eq!(claimed.len(), 1);
+    assert_eq!(claimed[0].tenant, tenant_a);
+    let message_id = claimed[0].message_id.clone();
+    assert!(store
+        .claim_outbox(
+            &tenant_a,
+            "consumer-b",
+            10,
+            "2026-01-01T00:00:02Z",
+            "2026-01-01T00:02:00Z",
+        )
+        .unwrap()
+        .is_empty());
+    assert!(!store
+        .ack_outbox(&tenant_a, &message_id, "consumer-b", "2026-01-01T00:00:03Z")
+        .unwrap());
+    assert!(!store
+        .fail_outbox(&tenant_a, &message_id, "consumer-b", "2026-01-01T00:00:30Z",)
+        .unwrap());
+    assert!(store
+        .fail_outbox(&tenant_a, &message_id, "consumer-a", "2026-01-01T00:00:30Z",)
+        .unwrap());
+    assert!(store
+        .claim_outbox(
+            &tenant_a,
+            "consumer-b",
+            10,
+            "2026-01-01T00:00:10Z",
+            "2026-01-01T00:02:00Z",
+        )
+        .unwrap()
+        .is_empty());
+    let retried = store
+        .claim_outbox(
+            &tenant_a,
+            "consumer-b",
+            10,
+            "2026-01-01T00:00:31Z",
+            "2026-01-01T00:02:00Z",
+        )
+        .unwrap();
+    assert_eq!(retried.len(), 1);
+    assert!(store
+        .ack_outbox(
+            &tenant_a,
+            &retried[0].message_id,
+            "consumer-b",
+            "2026-01-01T00:00:32Z",
+        )
+        .unwrap());
+    // Repeated ack after publish is idempotent; other tenant is untouched.
+    assert!(store
+        .ack_outbox(
+            &tenant_a,
+            &retried[0].message_id,
+            "consumer-b",
+            "2026-01-01T00:00:33Z",
+        )
+        .unwrap());
+    assert_eq!(store.outbox_for(&tenant_b).unwrap().len(), 1);
+    assert!(store
+        .outbox_for(&tenant_b)
+        .unwrap()
+        .iter()
+        .all(|m| m.tenant == tenant_b));
+
+    let claimed_b = store
+        .claim_outbox(
+            &tenant_b,
+            "consumer-c",
+            10,
+            "2026-01-01T00:00:01Z",
+            "2026-01-01T00:01:00Z",
+        )
+        .unwrap();
+    assert_eq!(claimed_b.len(), 1);
+    assert!(store
+        .claim_outbox(
+            &tenant_b,
+            "consumer-d",
+            10,
+            "2026-01-01T00:00:30Z",
+            "2026-01-01T00:02:00Z",
+        )
+        .unwrap()
+        .is_empty());
+    let reclaimed = store
+        .claim_outbox(
+            &tenant_b,
+            "consumer-d",
+            10,
+            "2026-01-01T00:01:01Z",
+            "2026-01-01T00:02:00Z",
+        )
+        .unwrap();
+    assert_eq!(reclaimed.len(), 1);
+    assert!(!store
+        .ack_outbox(
+            &tenant_b,
+            &claimed_b[0].message_id,
+            "consumer-c",
+            "2026-01-01T00:01:02Z",
+        )
+        .unwrap());
+}

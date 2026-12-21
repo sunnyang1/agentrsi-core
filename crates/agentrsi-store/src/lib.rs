@@ -13,8 +13,8 @@ use std::sync::{Arc, RwLock};
 use agentrsi_crypto::verify_event_hash;
 use agentrsi_types::{
     AppendError, AppendReceipt, AppendRequest, AuditRecord, CommandId, CommandOutcome,
-    EventEnvelope, EventPayload, Hash256, OutboxMessage, ResourceState, StreamHead, StreamId,
-    StreamVersion, TenantId,
+    EventEnvelope, EventId, EventPayload, Hash256, OutboxMessage, ResourceState, StreamHead,
+    StreamId, StreamVersion, TenantId,
 };
 use thiserror::Error;
 
@@ -50,6 +50,42 @@ pub trait EventStore: Send + Sync {
     fn audit_records_for(&self, tenant: &TenantId) -> Result<Vec<AuditRecord>, AppendError>;
 
     fn outbox(&self) -> Result<Vec<OutboxMessage>, AppendError>;
+
+    /// Outbox messages owned by one tenant (published and pending).
+    fn outbox_for(&self, tenant: &TenantId) -> Result<Vec<OutboxMessage>, AppendError>;
+
+    /// Lease up to `limit` due messages for one tenant. Pending messages with
+    /// `available_at <= now` and expired leases are eligible. A successful
+    /// claim increments `attempt_count`, sets the consumer id and moves
+    /// `available_at` to `lease_until` (the lease expiry).
+    fn claim_outbox(
+        &self,
+        tenant: &TenantId,
+        consumer_id: &str,
+        limit: usize,
+        now: &str,
+        lease_until: &str,
+    ) -> Result<Vec<OutboxMessage>, AppendError>;
+
+    /// Acknowledge successful delivery. Returns false if another consumer
+    /// owns the lease (stale ack) or the message is unknown.
+    fn ack_outbox(
+        &self,
+        tenant: &TenantId,
+        message_id: &EventId,
+        consumer_id: &str,
+        _at: &str,
+    ) -> Result<bool, AppendError>;
+
+    /// Release a failed delivery back to pending for retry at `retry_at`.
+    /// Returns false when the caller no longer owns the lease.
+    fn fail_outbox(
+        &self,
+        tenant: &TenantId,
+        message_id: &EventId,
+        consumer_id: &str,
+        retry_at: &str,
+    ) -> Result<bool, AppendError>;
 
     /// Recorded command processing result (accepted or rejected). A storage
     /// failure is an error, distinct from `Ok(None)` (unknown command).
@@ -88,8 +124,23 @@ struct StoreInner {
     audit: Vec<(TenantId, AuditRecord)>,
     audit_bytes: HashMap<(TenantId, String), Vec<u8>>,
     outbox: Vec<OutboxMessage>,
-    outbox_bytes: HashMap<String, Vec<u8>>,
+    outbox_bytes: HashMap<(TenantId, String), Vec<u8>>,
+    outbox_delivery: HashMap<(TenantId, String), OutboxDelivery>,
     resources: BTreeMap<String, ResourceState>,
+}
+
+#[derive(Clone, Debug)]
+enum OutboxDelivery {
+    Pending {
+        available_at: String,
+        attempts: u64,
+    },
+    Claimed {
+        consumer_id: String,
+        lease_until: String,
+        attempts: u64,
+    },
+    Published,
 }
 
 #[derive(Clone, Default)]
@@ -262,12 +313,16 @@ fn validate_request(inner: &StoreInner, request: &AppendRequest) -> Result<(), A
     }
     let mut pending_outbox: HashMap<String, Vec<u8>> = HashMap::new();
     for message in &request.outbox {
+        if message.tenant != request.tenant {
+            return Err(AppendError::InvalidChain);
+        }
         if message.stream_id != request.stream_id {
             return Err(AppendError::InvalidChain);
         }
         let bytes = serde_json::to_vec(message).map_err(|e| AppendError::Other(e.to_string()))?;
         let id = message.message_id.to_string();
-        check_unique(&inner.outbox_bytes, &id, id.as_str(), &bytes)?;
+        let key = (request.tenant.clone(), id.clone());
+        check_unique(&inner.outbox_bytes, &key, id.as_str(), &bytes)?;
         if let Some(pending) = pending_outbox.get(&id) {
             if pending != &bytes {
                 return Err(AppendError::Conflict(format!(
@@ -421,7 +476,8 @@ impl EventStore for InMemoryEventStore {
             let bytes =
                 serde_json::to_vec(message).map_err(|e| AppendError::Other(e.to_string()))?;
             let id = message.message_id.to_string();
-            let inserted = match inner.outbox_bytes.entry(id) {
+            let key = (request.tenant.clone(), id.clone());
+            let inserted = match inner.outbox_bytes.entry(key.clone()) {
                 std::collections::hash_map::Entry::Vacant(entry) => {
                     entry.insert(bytes);
                     true
@@ -429,6 +485,13 @@ impl EventStore for InMemoryEventStore {
                 std::collections::hash_map::Entry::Occupied(_) => false,
             };
             if inserted {
+                inner.outbox_delivery.insert(
+                    key,
+                    OutboxDelivery::Pending {
+                        available_at: request.recorded_at.clone(),
+                        attempts: 0,
+                    },
+                );
                 inner.outbox.push(message.clone());
             }
         }
@@ -499,6 +562,133 @@ impl EventStore for InMemoryEventStore {
             .read()
             .map_err(|_| AppendError::StorageUnavailable)?;
         Ok(inner.outbox.clone())
+    }
+
+    fn outbox_for(&self, tenant: &TenantId) -> Result<Vec<OutboxMessage>, AppendError> {
+        let inner = self
+            .inner
+            .read()
+            .map_err(|_| AppendError::StorageUnavailable)?;
+        Ok(inner
+            .outbox
+            .iter()
+            .filter(|message| &message.tenant == tenant)
+            .cloned()
+            .collect())
+    }
+
+    fn claim_outbox(
+        &self,
+        tenant: &TenantId,
+        consumer_id: &str,
+        limit: usize,
+        now: &str,
+        lease_until: &str,
+    ) -> Result<Vec<OutboxMessage>, AppendError> {
+        let mut inner = self
+            .inner
+            .write()
+            .map_err(|_| AppendError::StorageUnavailable)?;
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let messages = inner.outbox.clone();
+        let mut claimed = Vec::new();
+        for message in messages {
+            if &message.tenant != tenant {
+                continue;
+            }
+            let key = (tenant.clone(), message.message_id.to_string());
+            let (eligible, attempts) = match inner.outbox_delivery.get(&key) {
+                Some(OutboxDelivery::Pending {
+                    available_at,
+                    attempts,
+                }) if available_at.as_str() <= now => (true, *attempts),
+                Some(OutboxDelivery::Claimed {
+                    lease_until: until,
+                    attempts,
+                    ..
+                }) if until.as_str() <= now => (true, *attempts),
+                _ => (false, 0),
+            };
+            if !eligible {
+                continue;
+            }
+            inner.outbox_delivery.insert(
+                key,
+                OutboxDelivery::Claimed {
+                    consumer_id: consumer_id.to_string(),
+                    lease_until: lease_until.to_string(),
+                    attempts: attempts + 1,
+                },
+            );
+            claimed.push(message);
+            if claimed.len() >= limit {
+                break;
+            }
+        }
+        Ok(claimed)
+    }
+
+    fn ack_outbox(
+        &self,
+        tenant: &TenantId,
+        message_id: &EventId,
+        consumer_id: &str,
+        _at: &str,
+    ) -> Result<bool, AppendError> {
+        let mut inner = self
+            .inner
+            .write()
+            .map_err(|_| AppendError::StorageUnavailable)?;
+        let key = (tenant.clone(), message_id.to_string());
+        match inner.outbox_delivery.get_mut(&key) {
+            Some(OutboxDelivery::Published) => Ok(true),
+            Some(state @ OutboxDelivery::Claimed { .. }) => {
+                let owned = matches!(
+                    state,
+                    OutboxDelivery::Claimed { consumer_id: owner, .. } if owner == consumer_id
+                );
+                if !owned {
+                    return Ok(false);
+                }
+                *state = OutboxDelivery::Published;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    fn fail_outbox(
+        &self,
+        tenant: &TenantId,
+        message_id: &EventId,
+        consumer_id: &str,
+        retry_at: &str,
+    ) -> Result<bool, AppendError> {
+        let mut inner = self
+            .inner
+            .write()
+            .map_err(|_| AppendError::StorageUnavailable)?;
+        let key = (tenant.clone(), message_id.to_string());
+        match inner.outbox_delivery.get_mut(&key) {
+            Some(state @ OutboxDelivery::Claimed { .. }) => {
+                let attempts = match state {
+                    OutboxDelivery::Claimed {
+                        consumer_id: owner,
+                        attempts,
+                        ..
+                    } if owner == consumer_id => *attempts,
+                    _ => return Ok(false),
+                };
+                *state = OutboxDelivery::Pending {
+                    available_at: retry_at.to_string(),
+                    attempts,
+                };
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
     }
 
     fn command_record(

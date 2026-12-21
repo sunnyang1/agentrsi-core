@@ -17,14 +17,14 @@ use agentrsi_crypto::{sha256, verify_event_hash};
 use agentrsi_store::EventStore;
 use agentrsi_types::{
     AppendError, AppendReceipt, AppendRequest, AuditRecord, CommandId, CommandOutcome,
-    EventEnvelope, EventPayload, Hash256, OutboxMessage, PolicyRef, Rejection, ResourceState,
-    SchemaVersion, StreamHead, StreamId, StreamVersion, TenantId,
+    EventEnvelope, EventId, EventPayload, Hash256, OutboxMessage, PolicyRef, Rejection,
+    ResourceState, SchemaVersion, StreamHead, StreamId, StreamVersion, TenantId,
 };
 use postgres::{Client, NoTls, Transaction};
 use thiserror::Error;
 
 /// Installed schema version (`agentrsi_schema.version`).
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 /// Restricted, non-superuser role that owns application connections.
 pub const APP_ROLE: &str = "agentrsi_app";
 /// Transaction-local setting carrying the active tenant for RLS policies.
@@ -124,7 +124,8 @@ CREATE TABLE IF NOT EXISTS agentrsi_audit_records (
 );
 CREATE TABLE IF NOT EXISTS agentrsi_outbox (
     ord BIGSERIAL NOT NULL,
-    message_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    message_id TEXT NOT NULL,
     stream_id TEXT NOT NULL,
     stream_version BIGINT NOT NULL,
     destination TEXT NOT NULL,
@@ -132,7 +133,9 @@ CREATE TABLE IF NOT EXISTS agentrsi_outbox (
     status TEXT NOT NULL,
     attempt_count BIGINT NOT NULL,
     available_at TEXT NOT NULL,
-    published_at TEXT
+    claimed_by TEXT,
+    published_at TEXT,
+    PRIMARY KEY (tenant_id, message_id)
 );
 CREATE TABLE IF NOT EXISTS agentrsi_resource_locks (
     resource_id TEXT PRIMARY KEY,
@@ -227,6 +230,29 @@ pub fn install_schema(client: &mut Client) -> Result<(), PostgresStoreError> {
             tx.execute(
                 "INSERT INTO agentrsi_schema (id, version) VALUES (1, $1)",
                 &[&SCHEMA_VERSION],
+            )?;
+        }
+        Some(2) => {
+            // v2 -> v3: outbox identity becomes (tenant_id, message_id) and
+            // gains an explicit lease owner. Derive the tenant only when it is
+            // unambiguous from stream ownership (preferred) or the runtime
+            // tenant prefixed message id; otherwise park the row under the
+            // empty tenant so no valid tenant can consume it accidentally.
+            tx.batch_execute(
+                "ALTER TABLE agentrsi_outbox ADD COLUMN IF NOT EXISTS tenant_id TEXT;
+                 ALTER TABLE agentrsi_outbox ADD COLUMN IF NOT EXISTS claimed_by TEXT;
+                 UPDATE agentrsi_outbox o SET tenant_id = CASE
+                   WHEN (SELECT COUNT(*) FROM agentrsi_streams s WHERE s.stream_id = o.stream_id) = 1
+                     THEN (SELECT s.tenant_id FROM agentrsi_streams s WHERE s.stream_id = o.stream_id LIMIT 1)
+                   WHEN (SELECT COUNT(*) FROM agentrsi_streams s WHERE s.stream_id = o.stream_id AND left(o.message_id, length(s.tenant_id) + 1) = s.tenant_id || ':') = 1
+                     THEN (SELECT s.tenant_id FROM agentrsi_streams s WHERE s.stream_id = o.stream_id AND left(o.message_id, length(s.tenant_id) + 1) = s.tenant_id || ':' LIMIT 1)
+                   ELSE ''
+                 END
+                 WHERE tenant_id IS NULL;
+                 ALTER TABLE agentrsi_outbox ALTER COLUMN tenant_id SET NOT NULL;
+                 ALTER TABLE agentrsi_outbox DROP CONSTRAINT IF EXISTS agentrsi_outbox_pkey;
+                 ALTER TABLE agentrsi_outbox ADD PRIMARY KEY (tenant_id, message_id);
+                 UPDATE agentrsi_schema SET version = 3 WHERE id = 1;",
             )?;
         }
         Some(version) if version == SCHEMA_VERSION => {}
@@ -652,6 +678,9 @@ fn validate_request(tx: &mut Transaction<'_>, request: &AppendRequest) -> Result
 
     let mut pending_outbox: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     for message in &request.outbox {
+        if message.tenant != request.tenant {
+            return Err(AppendError::InvalidChain);
+        }
         if message.stream_id != request.stream_id {
             return Err(AppendError::InvalidChain);
         }
@@ -666,8 +695,8 @@ fn validate_request(tx: &mut Transaction<'_>, request: &AppendRequest) -> Result
             serde_json::to_vec(&canonical).map_err(|e| AppendError::Other(e.to_string()))?;
         let existing = tx
             .query_opt(
-                "SELECT stream_id, stream_version, destination, payload_bytes FROM agentrsi_outbox WHERE message_id = $1",
-                &[&message.message_id.as_str()],
+                "SELECT stream_id, stream_version, destination, payload_bytes FROM agentrsi_outbox WHERE tenant_id = $1 AND message_id = $2",
+                &[&request.tenant.as_str(), &message.message_id.as_str()],
             )
             .map_err(map_pg)?;
         if let Some(row) = existing {
@@ -916,8 +945,8 @@ fn append_in_transaction(
     for message in &request.outbox {
         let exists = tx
             .query_opt(
-                "SELECT 1 FROM agentrsi_outbox WHERE message_id = $1",
-                &[&message.message_id.as_str()],
+                "SELECT 1 FROM agentrsi_outbox WHERE tenant_id = $1 AND message_id = $2",
+                &[&request.tenant.as_str(), &message.message_id.as_str()],
             )
             .map_err(map_pg)?;
         if exists.is_some() {
@@ -927,8 +956,9 @@ fn append_in_transaction(
             .map_err(|_| AppendError::Other("serialize".into()))?;
         let version = message.stream_version.0 as i64;
         tx.execute(
-            "INSERT INTO agentrsi_outbox (message_id, stream_id, stream_version, destination, payload_bytes, status, attempt_count, available_at) VALUES ($1, $2, $3, $4, $5, 'pending', 0, $6)",
+            "INSERT INTO agentrsi_outbox (tenant_id, message_id, stream_id, stream_version, destination, payload_bytes, status, attempt_count, available_at, claimed_by) VALUES ($1, $2, $3, $4, $5, $6, 'pending', 0, $7, NULL)",
             &[
+                &request.tenant.as_str(),
                 &message.message_id.as_str(),
                 &message.stream_id.as_str(),
                 &version,
@@ -1198,8 +1228,88 @@ impl EventStore for PostgresEventStore {
             .map_err(|_| AppendError::StorageUnavailable)?;
         let rows = client
             .query(
-                "SELECT message_id, stream_id, stream_version, destination, payload_bytes FROM agentrsi_outbox ORDER BY ord",
+                "SELECT tenant_id, message_id, stream_id, stream_version, destination, payload_bytes FROM agentrsi_outbox ORDER BY ord",
                 &[],
+            )
+            .map_err(map_pg)?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            let tenant: String = row.get(0);
+            let id: String = row.get(1);
+            let stream: String = row.get(2);
+            let version: i64 = row.get(3);
+            let destination: String = row.get(4);
+            let payload: Vec<u8> = row.get(5);
+            let payload = serde_json::from_slice::<serde_json::Value>(&payload).map_err(|e| {
+                AppendError::Other(format!("corrupt persisted outbox payload {id}: {e}"))
+            })?;
+            out.push(OutboxMessage {
+                tenant: TenantId::from_verified(tenant),
+                message_id: agentrsi_types::EventId::from_verified(id),
+                stream_id: StreamId::from_verified(stream),
+                stream_version: StreamVersion(version as u64),
+                destination,
+                payload,
+            });
+        }
+        Ok(out)
+    }
+
+    fn outbox_for(&self, tenant: &TenantId) -> Result<Vec<OutboxMessage>, AppendError> {
+        let mut client = self
+            .client
+            .lock()
+            .map_err(|_| AppendError::StorageUnavailable)?;
+        let rows = client
+            .query(
+                "SELECT tenant_id, message_id, stream_id, stream_version, destination, payload_bytes FROM agentrsi_outbox WHERE tenant_id = $1 ORDER BY ord",
+                &[&tenant.as_str()],
+            )
+            .map_err(map_pg)?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            let owner: String = row.get(0);
+            let id: String = row.get(1);
+            let stream: String = row.get(2);
+            let version: i64 = row.get(3);
+            let destination: String = row.get(4);
+            let payload: Vec<u8> = row.get(5);
+            let payload = serde_json::from_slice::<serde_json::Value>(&payload).map_err(|e| {
+                AppendError::Other(format!("corrupt persisted outbox payload {id}: {e}"))
+            })?;
+            out.push(OutboxMessage {
+                tenant: TenantId::from_verified(owner),
+                message_id: EventId::from_verified(id),
+                stream_id: StreamId::from_verified(stream),
+                stream_version: StreamVersion(version as u64),
+                destination,
+                payload,
+            });
+        }
+        Ok(out)
+    }
+
+    fn claim_outbox(
+        &self,
+        tenant: &TenantId,
+        consumer_id: &str,
+        limit: usize,
+        now: &str,
+        lease_until: &str,
+    ) -> Result<Vec<OutboxMessage>, AppendError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let mut client = self
+            .client
+            .lock()
+            .map_err(|_| AppendError::StorageUnavailable)?;
+        let mut tx = client.transaction().map_err(map_pg)?;
+        let limit_i = i64::try_from(limit).unwrap_or(i64::MAX);
+        let rows = tx
+            .query(
+                "SELECT message_id, stream_id, stream_version, destination, payload_bytes FROM agentrsi_outbox WHERE tenant_id = $1 AND status IN ('pending', 'claimed') AND available_at <= $2 ORDER BY ord FOR UPDATE SKIP LOCKED LIMIT $3",
+                &[&tenant.as_str(), &now, &limit_i],
             )
             .map_err(map_pg)?;
         let mut out = Vec::with_capacity(rows.len());
@@ -1209,18 +1319,65 @@ impl EventStore for PostgresEventStore {
             let version: i64 = row.get(2);
             let destination: String = row.get(3);
             let payload: Vec<u8> = row.get(4);
+            tx.execute(
+                "UPDATE agentrsi_outbox SET status = 'claimed', attempt_count = attempt_count + 1, available_at = $1, claimed_by = $2 WHERE tenant_id = $3 AND message_id = $4",
+                &[&lease_until, &consumer_id, &tenant.as_str(), &id.as_str()],
+            )
+            .map_err(map_pg)?;
             let payload = serde_json::from_slice::<serde_json::Value>(&payload).map_err(|e| {
                 AppendError::Other(format!("corrupt persisted outbox payload {id}: {e}"))
             })?;
             out.push(OutboxMessage {
-                message_id: agentrsi_types::EventId::from_verified(id),
+                tenant: tenant.clone(),
+                message_id: EventId::from_verified(id),
                 stream_id: StreamId::from_verified(stream),
                 stream_version: StreamVersion(version as u64),
                 destination,
                 payload,
             });
         }
+        tx.commit().map_err(map_pg)?;
         Ok(out)
+    }
+
+    fn ack_outbox(
+        &self,
+        tenant: &TenantId,
+        message_id: &EventId,
+        consumer_id: &str,
+        at: &str,
+    ) -> Result<bool, AppendError> {
+        let mut client = self
+            .client
+            .lock()
+            .map_err(|_| AppendError::StorageUnavailable)?;
+        let changed = client
+            .execute(
+                "UPDATE agentrsi_outbox SET status = 'published', published_at = COALESCE(published_at, $1), claimed_by = NULL WHERE tenant_id = $2 AND message_id = $3 AND ((status = 'claimed' AND claimed_by = $4) OR status = 'published')",
+                &[&at, &tenant.as_str(), &message_id.as_str(), &consumer_id],
+            )
+            .map_err(map_pg)?;
+        Ok(changed > 0)
+    }
+
+    fn fail_outbox(
+        &self,
+        tenant: &TenantId,
+        message_id: &EventId,
+        consumer_id: &str,
+        retry_at: &str,
+    ) -> Result<bool, AppendError> {
+        let mut client = self
+            .client
+            .lock()
+            .map_err(|_| AppendError::StorageUnavailable)?;
+        let changed = client
+            .execute(
+                "UPDATE agentrsi_outbox SET status = 'pending', available_at = $1, claimed_by = NULL WHERE tenant_id = $2 AND message_id = $3 AND status = 'claimed' AND claimed_by = $4",
+                &[&retry_at, &tenant.as_str(), &message_id.as_str(), &consumer_id],
+            )
+            .map_err(map_pg)?;
+        Ok(changed > 0)
     }
 
     fn command_record(
