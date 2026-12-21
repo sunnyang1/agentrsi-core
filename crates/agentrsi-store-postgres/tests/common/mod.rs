@@ -306,6 +306,9 @@ impl TestDb {
 
 impl Drop for TestDb {
     fn drop(&mut self) {
+        if std::env::var_os("AGENTRSI_POSTGRES_KEEP_TEST_DBS").is_some() {
+            return;
+        }
         if let Ok(mut admin) = Client::connect(&self.admin_url, NoTls) {
             let _ = admin.batch_execute(&format!(
                 "DROP DATABASE IF EXISTS {} WITH (FORCE)",

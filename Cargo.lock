@@ -183,6 +183,7 @@ dependencies = [
  "agentrsi-codec",
  "agentrsi-crypto",
  "agentrsi-store",
+ "agentrsi-store-sqlite",
  "agentrsi-types",
  "postgres",
  "serde_json",

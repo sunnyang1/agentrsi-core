@@ -13,8 +13,8 @@ use std::sync::{Arc, RwLock};
 use agentrsi_crypto::verify_event_hash;
 use agentrsi_types::{
     AppendError, AppendReceipt, AppendRequest, AuditRecord, CommandId, CommandOutcome,
-    EventEnvelope, EventId, EventPayload, Hash256, OutboxMessage, ResourceState, StreamHead,
-    StreamId, StreamVersion, TenantId,
+    EventEnvelope, EventId, EventPayload, Hash256, OutboxMessage, ResourceState,
+    StoreMigrationData, StreamHead, StreamId, StreamVersion, TenantId,
 };
 use thiserror::Error;
 
@@ -105,6 +105,13 @@ pub trait EventStore: Send + Sync {
     fn resource_state(&self, resource_id: &str) -> Result<Option<ResourceState>, AppendError>;
 
     fn resource_states(&self) -> Result<Vec<ResourceState>, AppendError>;
+}
+
+/// Deterministic digest of a store migration snapshot, used to verify that a
+/// target store matches the source exactly and to make re-runs idempotent.
+pub fn migration_digest(data: &StoreMigrationData) -> Result<Hash256, AppendError> {
+    let bytes = serde_json::to_vec(data).map_err(|e| AppendError::Other(e.to_string()))?;
+    Ok(agentrsi_crypto::sha256(&bytes))
 }
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]

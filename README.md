@@ -403,7 +403,38 @@ All three are now fixed at the audit/CLI/checkpoint layer:
    migrations (`ar_ten_09`, `pg_st_07`). Local gates: 135 Rust / 22 SQLite /
    18 PostgreSQL / 1 live Python PostgreSQL session smoke / 99 Python
    (7 skipped); shadow zero divergence; fmt and clippy pass.
-6. **Still open for full P2.0.** SQLite→PostgreSQL replay migration.
+6. **Still open at this milestone (closed in 4.13).** SQLite→PostgreSQL replay
+   migration.
+
++6. **Still open at this milestone (closed in 4.13).** SQLite→PostgreSQL replay
+   migration.
+
+#### 4.13 P2.0 complete: SQLite→PostgreSQL replay migration (2026-12-21)
+
+1. **Consistent source snapshot.** `SqliteEventStore::export_migration` reads
+   all kernel tables in one deferred read transaction and preserves raw
+   receipt, evidence, audit and outbox bytes plus audit/outbox insertion order.
+2. **Atomic verified import.** `PostgresEventStore::import_migration` copies
+   streams, events, commands, decision evidence, audit records, outbox, resource
+   locks, snapshots and policy revisions in one PostgreSQL transaction. It
+   re-exports the target, compares a deterministic migration digest and commits
+   only on an exact match. A non-empty different target is refused; an identical
+   re-run returns `already_migrated`. Migration requires a schema owner,
+   superuser or BYPASSRLS connection.
+3. **Binding.** PyO3 exports `migrate_sqlite_to_postgres_json(sqlite_path,
+   postgres_url)` returning the migration report; binding contract version is
+   `adr-011-p2.0-migration-v8`.
+4. **Tests.** `pg_mig_01` performs a real SQLite→PostgreSQL migration and
+   verifies all tables, digest equality, idempotent re-run, non-empty target
+   refusal and rollback after a forced mid-import constraint failure. A live
+   Python E2E also migrated a KernelSession SQLite stream and compared state,
+   events, audit and outbox with PostgreSQL.
+5. **Local gates.** 135 Rust / 22 SQLite / 19 PostgreSQL / 1 live Python
+   PostgreSQL session smoke / 99 Python (7 skipped); shadow zero divergence;
+   canonical digest matches; fmt and clippy pass.
+6. **P2.0 scope is now complete.** Remaining work for subsequent milestones is
+   P2.1 pre-production deployment (real secret management, managed PostgreSQL
+   operations and release engineering).
 
 ---
 
@@ -640,7 +671,7 @@ Behavior guarantees:
 - **Tenant namespace:** the store contract keys streams, heads, events and snapshots by `(tenant, stream_id)` and audit records by `(tenant, audit_id)` in both memory and SQLite. `AppendRequest.tenant` must be non-empty and equal every event's `content.tenant`; foreign-tenant append/read/replay is rejected at the store layer. Rejection audit ids are deterministic per tenant (`audit-{tenant}-{command_id}`), so the same `command_id` in two tenants yields independent receipts and audit rows. `KernelSession` read helpers (`head_json`, `stream_events_json`, `state_json`) take an optional tenant argument defaulting to `research`. SQLite migrates legacy v1 rows to `PRAGMA user_version = 2` on open (rebuilding tables with tenant composite keys, preserving old `streams.tenant_id`).
 - **Signing and snapshot provenance (P1):** `KernelSession(signing_key_path=...)` loads `{"signer", "key_version", "private_key_hex"}`, validates it against the keyring, and signs every committed event (`signatures` with domain-separated Ed25519 over the event hash); `session.signing_enabled()` reports the mode. Snapshots are authenticated separately: `sign_snapshot` / `verify_snapshot_signature` bind `(stream_id, stream_version, head_hash)` in `SNAPSHOT_DOMAIN_V2` with a length-prefixed stream id, and `audit diff` enforces metadata + provenance in full mode.
 - **Read-fault semantics (P1):** store reads (`audit_records`, `outbox`, `command_record`, `decision_evidence`) return `Result`; errors surface as `StorageUnavailable` / `Other` in Rust and `ValueError` / rejected `StoreError` in Python, never as empty collections or `None`.
-- **Binding contract version:** `agentrsi_py.KERNEL_CONTRACT_VERSION` is exported by the PyO3 module and checked against `EXPECTED_KERNEL_CONTRACT_VERSION` in `FIDES/adl_lite/kernel_authority.py::load_kernel()`; a stale `.pyd` missing or mismatching the constant is refused instead of silently used (current value `adr-011-p2.0-outbox-v7`).
+- **Binding contract version:** `agentrsi_py.KERNEL_CONTRACT_VERSION` is exported by the PyO3 module and checked against `EXPECTED_KERNEL_CONTRACT_VERSION` in `FIDES/adl_lite/kernel_authority.py::load_kernel()`; a stale `.pyd` missing or mismatching the constant is refused instead of silently used (current value `adr-011-p2.0-migration-v8`).
 - **Context snapshot:** `DecisionContextSnapshot` carries `schema_version`, `policy_revision`, `known_capabilities`, `known_parents`, `active_actors` and shared `resource_state`; the kernel's gate evaluation reads only this evidence (`decision_context`), validated against the decision policy. Booleans such as `allowed` are ignored.
 
 Production cutover contract:

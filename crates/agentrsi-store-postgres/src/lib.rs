@@ -14,11 +14,14 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use agentrsi_crypto::{sha256, verify_event_hash};
-use agentrsi_store::EventStore;
+use agentrsi_store::{migration_digest, EventStore};
 use agentrsi_types::{
     AppendError, AppendReceipt, AppendRequest, AuditRecord, CommandId, CommandOutcome,
-    EventEnvelope, EventId, EventPayload, Hash256, OutboxMessage, PolicyRef, Rejection,
-    ResourceState, SchemaVersion, StreamHead, StreamId, StreamVersion, TenantId,
+    EventEnvelope, EventId, EventPayload, Hash256, MigrationAuditRecord, MigrationCommand,
+    MigrationDecisionEvidence, MigrationEvent, MigrationOutbox, MigrationPolicyRevision,
+    MigrationReport, MigrationResourceLock, MigrationSnapshot, MigrationStream, OutboxMessage,
+    PolicyRef, Rejection, ResourceState, SchemaVersion, StoreMigrationData, StreamHead, StreamId,
+    StreamVersion, TenantId,
 };
 use postgres::{Client, NoTls, Transaction};
 use thiserror::Error;
@@ -419,6 +422,433 @@ impl PostgresEventStore {
         }
         Ok(out)
     }
+
+    /// Export the installed PostgreSQL store as a row-level snapshot for
+    /// migration verification and idempotent re-runs.
+    pub fn export_migration(&self) -> Result<StoreMigrationData, AppendError> {
+        let mut client = self
+            .client
+            .lock()
+            .map_err(|_| AppendError::StorageUnavailable)?;
+        let mut tx = client.transaction().map_err(map_pg)?;
+        let data = export_migration_tx(&mut tx)?;
+        tx.commit().map_err(map_pg)?;
+        Ok(data)
+    }
+
+    /// Atomically import a SQLite migration snapshot into an empty PostgreSQL
+    /// store. The whole import is one transaction, verified by re-exporting
+    /// and comparing the deterministic digest. A re-run against an already
+    /// identical target is a no-op; a non-empty, different target is refused.
+    ///
+    /// The connection must be the schema owner, a superuser, or have BYPASSRLS
+    /// because the migration must see and verify every tenant's rows.
+    pub fn import_migration(
+        &self,
+        data: &StoreMigrationData,
+    ) -> Result<MigrationReport, AppendError> {
+        let source_digest = migration_digest(data)?.to_hex();
+        let mut client = self
+            .client
+            .lock()
+            .map_err(|_| AppendError::StorageUnavailable)?;
+        let mut tx = client.transaction().map_err(map_pg)?;
+        let can_bypass: bool = tx
+            .query_one(
+                "SELECT current_setting('is_superuser') = 'on' OR (SELECT rolbypassrls FROM pg_roles WHERE rolname = current_user) OR EXISTS (SELECT 1 FROM pg_tables WHERE schemaname = current_schema() AND tablename = 'agentrsi_streams' AND tableowner = current_user)",
+                &[],
+            )
+            .map_err(map_pg)?
+            .get(0);
+        if !can_bypass {
+            return Err(AppendError::Other(
+                "migration requires a schema owner, superuser, or BYPASSRLS connection".into(),
+            ));
+        }
+        let existing = export_migration_tx(&mut tx)?;
+        if existing == *data {
+            tx.commit().map_err(map_pg)?;
+            return Ok(migration_report(
+                "already_migrated",
+                &source_digest,
+                &source_digest,
+                data,
+            ));
+        }
+        if existing != StoreMigrationData::default() {
+            return Err(AppendError::Conflict(
+                "target PostgreSQL store is not empty; refusing to merge a migration".into(),
+            ));
+        }
+
+        for row in &data.streams {
+            tx.execute(
+                "INSERT INTO agentrsi_streams (tenant_id, stream_id, stream_type, current_version, head_hash) VALUES ($1, $2, $3, $4, $5)",
+                &[
+                    &row.tenant_id,
+                    &row.stream_id,
+                    &row.stream_type,
+                    &row.current_version,
+                    &row.head_hash,
+                ],
+            )
+            .map_err(map_pg)?;
+        }
+        for row in &data.events {
+            tx.execute(
+                "INSERT INTO agentrsi_events (tenant_id, stream_id, stream_version, event_id, event_type, schema_version, actor, recorded_at, command_id, policy_hash, previous_hash, content_bytes, envelope_bytes, event_hash) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
+                &[
+                    &row.tenant_id,
+                    &row.stream_id,
+                    &row.stream_version,
+                    &row.event_id,
+                    &row.event_type,
+                    &row.schema_version,
+                    &row.actor,
+                    &row.recorded_at,
+                    &row.command_id,
+                    &row.policy_hash,
+                    &row.previous_hash,
+                    &row.content_bytes,
+                    &row.envelope_bytes,
+                    &row.event_hash,
+                ],
+            )
+            .map_err(map_pg)?;
+        }
+        for row in &data.commands {
+            tx.execute(
+                "INSERT INTO agentrsi_commands (tenant_id, command_id, stream_id, actor, request_hash, policy_ref, outcome, decision_hash, rejection, event_from, event_to, result_version, head_hash, recorded_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
+                &[
+                    &row.tenant_id,
+                    &row.command_id,
+                    &row.stream_id,
+                    &row.actor,
+                    &row.request_hash,
+                    &row.policy_ref,
+                    &row.outcome,
+                    &row.decision_hash,
+                    &row.rejection,
+                    &row.event_from,
+                    &row.event_to,
+                    &row.result_version,
+                    &row.head_hash,
+                    &row.recorded_at,
+                ],
+            )
+            .map_err(map_pg)?;
+        }
+        for row in &data.decision_evidence {
+            tx.execute(
+                "INSERT INTO agentrsi_decision_evidence (tenant_id, command_id, stream_id, decision_hash, evidence_bytes, recorded_at) VALUES ($1, $2, $3, $4, $5, $6)",
+                &[
+                    &row.tenant_id,
+                    &row.command_id,
+                    &row.stream_id,
+                    &row.decision_hash,
+                    &row.evidence_bytes,
+                    &row.recorded_at,
+                ],
+            )
+            .map_err(map_pg)?;
+        }
+        for row in &data.audit_records {
+            tx.execute(
+                "INSERT INTO agentrsi_audit_records (tenant_id, audit_id, stream_id, engine_id, sequence, decision_hash, command_hash, policy_hash, record_bytes, record_hash, previous_hash, recorded_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+                &[
+                    &row.tenant_id,
+                    &row.audit_id,
+                    &row.stream_id,
+                    &row.engine_id,
+                    &row.sequence,
+                    &row.decision_hash,
+                    &row.command_hash,
+                    &row.policy_hash,
+                    &row.record_bytes,
+                    &row.record_hash,
+                    &row.previous_hash,
+                    &row.recorded_at,
+                ],
+            )
+            .map_err(map_pg)?;
+        }
+        for row in &data.outbox {
+            tx.execute(
+                "INSERT INTO agentrsi_outbox (tenant_id, message_id, stream_id, stream_version, destination, payload_bytes, status, attempt_count, available_at, claimed_by, published_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+                &[
+                    &row.tenant_id,
+                    &row.message_id,
+                    &row.stream_id,
+                    &row.stream_version,
+                    &row.destination,
+                    &row.payload_bytes,
+                    &row.status,
+                    &row.attempt_count,
+                    &row.available_at,
+                    &row.claimed_by,
+                    &row.published_at,
+                ],
+            )
+            .map_err(map_pg)?;
+        }
+        for row in &data.resource_locks {
+            tx.execute(
+                "INSERT INTO agentrsi_resource_locks (resource_id, holder, task_id, version, head_hash, contention_count) VALUES ($1, $2, $3, $4, $5, $6)",
+                &[
+                    &row.resource_id,
+                    &row.holder,
+                    &row.task_id,
+                    &row.version,
+                    &row.head_hash,
+                    &row.contention_count,
+                ],
+            )
+            .map_err(map_pg)?;
+        }
+        for row in &data.snapshots {
+            tx.execute(
+                "INSERT INTO agentrsi_snapshots (tenant_id, stream_id, stream_version, state_schema_version, state_bytes, state_hash, head_event_hash, policy_interpreter_version) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+                &[
+                    &row.tenant_id,
+                    &row.stream_id,
+                    &row.stream_version,
+                    &row.state_schema_version,
+                    &row.state_bytes,
+                    &row.state_hash,
+                    &row.head_event_hash,
+                    &row.policy_interpreter_version,
+                ],
+            )
+            .map_err(map_pg)?;
+        }
+        for row in &data.policy_revisions {
+            tx.execute(
+                "INSERT INTO agentrsi_policy_revisions (policy_id, version, content_hash, ruleset_hash, canonical_bytes, approval_context) VALUES ($1, $2, $3, $4, $5, $6)",
+                &[
+                    &row.policy_id,
+                    &row.version,
+                    &row.content_hash,
+                    &row.ruleset_hash,
+                    &row.canonical_bytes,
+                    &row.approval_context,
+                ],
+            )
+            .map_err(map_pg)?;
+        }
+
+        let verified = export_migration_tx(&mut tx)?;
+        let target_digest = migration_digest(&verified)?.to_hex();
+        if verified != *data {
+            return Err(AppendError::Other(format!(
+                "migration verification mismatch: source {source_digest} target {target_digest}"
+            )));
+        }
+        tx.commit().map_err(map_pg)?;
+        Ok(migration_report(
+            "migrated",
+            &source_digest,
+            &target_digest,
+            data,
+        ))
+    }
+}
+
+fn migration_report(
+    status: &str,
+    source_digest: &str,
+    target_digest: &str,
+    data: &StoreMigrationData,
+) -> MigrationReport {
+    MigrationReport {
+        status: status.into(),
+        source_digest: source_digest.into(),
+        target_digest: target_digest.into(),
+        streams: data.streams.len(),
+        events: data.events.len(),
+        commands: data.commands.len(),
+        audit_records: data.audit_records.len(),
+        outbox: data.outbox.len(),
+        snapshots: data.snapshots.len(),
+    }
+}
+
+fn export_migration_tx(tx: &mut Transaction<'_>) -> Result<StoreMigrationData, AppendError> {
+    let stream_rows = tx.query(
+        "SELECT tenant_id, stream_id, stream_type, current_version, head_hash FROM agentrsi_streams",
+        &[],
+    ).map_err(map_pg)?;
+    let streams = stream_rows
+        .iter()
+        .map(|row| MigrationStream {
+            tenant_id: row.get(0),
+            stream_id: row.get(1),
+            stream_type: row.get(2),
+            current_version: row.get(3),
+            head_hash: row.get(4),
+        })
+        .collect();
+    let event_rows = tx.query(
+        "SELECT tenant_id, stream_id, stream_version, event_id, event_type, schema_version, actor, recorded_at, command_id, policy_hash, previous_hash, content_bytes, envelope_bytes, event_hash FROM agentrsi_events",
+        &[],
+    ).map_err(map_pg)?;
+    let events = event_rows
+        .iter()
+        .map(|row| MigrationEvent {
+            tenant_id: row.get(0),
+            stream_id: row.get(1),
+            stream_version: row.get(2),
+            event_id: row.get(3),
+            event_type: row.get(4),
+            schema_version: row.get(5),
+            actor: row.get(6),
+            recorded_at: row.get(7),
+            command_id: row.get(8),
+            policy_hash: row.get(9),
+            previous_hash: row.get(10),
+            content_bytes: row.get(11),
+            envelope_bytes: row.get(12),
+            event_hash: row.get(13),
+        })
+        .collect();
+    let command_rows = tx.query(
+        "SELECT tenant_id, command_id, stream_id, actor, request_hash, policy_ref, outcome, decision_hash, rejection, event_from, event_to, result_version, head_hash, recorded_at FROM agentrsi_commands",
+        &[],
+    ).map_err(map_pg)?;
+    let commands = command_rows
+        .iter()
+        .map(|row| MigrationCommand {
+            tenant_id: row.get(0),
+            command_id: row.get(1),
+            stream_id: row.get(2),
+            actor: row.get(3),
+            request_hash: row.get(4),
+            policy_ref: row.get(5),
+            outcome: row.get(6),
+            decision_hash: row.get(7),
+            rejection: row.get(8),
+            event_from: row.get(9),
+            event_to: row.get(10),
+            result_version: row.get(11),
+            head_hash: row.get(12),
+            recorded_at: row.get(13),
+        })
+        .collect();
+    let evidence_rows = tx.query(
+        "SELECT tenant_id, command_id, stream_id, decision_hash, evidence_bytes, recorded_at FROM agentrsi_decision_evidence",
+        &[],
+    ).map_err(map_pg)?;
+    let decision_evidence = evidence_rows
+        .iter()
+        .map(|row| MigrationDecisionEvidence {
+            tenant_id: row.get(0),
+            command_id: row.get(1),
+            stream_id: row.get(2),
+            decision_hash: row.get(3),
+            evidence_bytes: row.get(4),
+            recorded_at: row.get(5),
+        })
+        .collect();
+    let audit_rows = tx.query(
+        "SELECT tenant_id, audit_id, stream_id, engine_id, sequence, decision_hash, command_hash, policy_hash, record_bytes, record_hash, previous_hash, recorded_at FROM agentrsi_audit_records ORDER BY ord",
+        &[],
+    ).map_err(map_pg)?;
+    let audit_records = audit_rows
+        .iter()
+        .map(|row| MigrationAuditRecord {
+            tenant_id: row.get(0),
+            audit_id: row.get(1),
+            stream_id: row.get(2),
+            engine_id: row.get(3),
+            sequence: row.get(4),
+            decision_hash: row.get(5),
+            command_hash: row.get(6),
+            policy_hash: row.get(7),
+            record_bytes: row.get(8),
+            record_hash: row.get(9),
+            previous_hash: row.get(10),
+            recorded_at: row.get(11),
+        })
+        .collect();
+    let outbox_rows = tx.query(
+        "SELECT tenant_id, message_id, stream_id, stream_version, destination, payload_bytes, status, attempt_count, available_at, claimed_by, published_at FROM agentrsi_outbox ORDER BY ord",
+        &[],
+    ).map_err(map_pg)?;
+    let outbox = outbox_rows
+        .iter()
+        .map(|row| MigrationOutbox {
+            tenant_id: row.get(0),
+            message_id: row.get(1),
+            stream_id: row.get(2),
+            stream_version: row.get(3),
+            destination: row.get(4),
+            payload_bytes: row.get(5),
+            status: row.get(6),
+            attempt_count: row.get(7),
+            available_at: row.get(8),
+            claimed_by: row.get(9),
+            published_at: row.get(10),
+        })
+        .collect();
+    let resource_rows = tx.query(
+        "SELECT resource_id, holder, task_id, version, head_hash, contention_count FROM agentrsi_resource_locks",
+        &[],
+    ).map_err(map_pg)?;
+    let resource_locks = resource_rows
+        .iter()
+        .map(|row| MigrationResourceLock {
+            resource_id: row.get(0),
+            holder: row.get(1),
+            task_id: row.get(2),
+            version: row.get(3),
+            head_hash: row.get(4),
+            contention_count: row.get(5),
+        })
+        .collect();
+    let snapshot_rows = tx.query(
+        "SELECT tenant_id, stream_id, stream_version, state_schema_version, state_bytes, state_hash, head_event_hash, policy_interpreter_version FROM agentrsi_snapshots",
+        &[],
+    ).map_err(map_pg)?;
+    let snapshots = snapshot_rows
+        .iter()
+        .map(|row| MigrationSnapshot {
+            tenant_id: row.get(0),
+            stream_id: row.get(1),
+            stream_version: row.get(2),
+            state_schema_version: row.get(3),
+            state_bytes: row.get(4),
+            state_hash: row.get(5),
+            head_event_hash: row.get(6),
+            policy_interpreter_version: row.get(7),
+        })
+        .collect();
+    let policy_rows = tx.query(
+        "SELECT policy_id, version, content_hash, ruleset_hash, canonical_bytes, approval_context FROM agentrsi_policy_revisions",
+        &[],
+    ).map_err(map_pg)?;
+    let policy_revisions = policy_rows
+        .iter()
+        .map(|row| MigrationPolicyRevision {
+            policy_id: row.get(0),
+            version: row.get(1),
+            content_hash: row.get(2),
+            ruleset_hash: row.get(3),
+            canonical_bytes: row.get(4),
+            approval_context: row.get(5),
+        })
+        .collect();
+    let mut data = StoreMigrationData {
+        streams,
+        events,
+        commands,
+        decision_evidence,
+        audit_records,
+        outbox,
+        resource_locks,
+        snapshots,
+        policy_revisions,
+    };
+    data.sort_deterministic();
+    Ok(data)
 }
 
 fn advisory_key(parts: &[&str]) -> i64 {

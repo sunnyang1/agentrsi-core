@@ -19,6 +19,9 @@ thiserror = "2"
 # `cargo test --workspace` does not require one in unrelated CI jobs.
 postgres-integration = []
 
+[dev-dependencies]
+agentrsi-store-sqlite = { path = "../agentrsi-store-sqlite" }
+
 [[test]]
 name = "pg_atomicity"
 required-features = ["postgres-integration"]
@@ -33,4 +36,8 @@ required-features = ["postgres-integration"]
 
 [[test]]
 name = "pg_store_contract"
+required-features = ["postgres-integration"]
+
+[[test]]
+name = "pg_migration"
 required-features = ["postgres-integration"]

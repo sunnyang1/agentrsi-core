@@ -14,8 +14,11 @@ use agentrsi_crypto::{sha256, verify_event_hash};
 use agentrsi_store::EventStore;
 use agentrsi_types::{
     AppendError, AppendReceipt, AppendRequest, AuditRecord, CommandId, CommandOutcome,
-    EventEnvelope, EventId, EventPayload, Hash256, OutboxMessage, PolicyRef, Rejection,
-    ResourceState, SchemaVersion, StreamHead, StreamId, StreamVersion, TenantId,
+    EventEnvelope, EventId, EventPayload, Hash256, MigrationAuditRecord, MigrationCommand,
+    MigrationDecisionEvidence, MigrationEvent, MigrationOutbox, MigrationPolicyRevision,
+    MigrationResourceLock, MigrationSnapshot, MigrationStream, OutboxMessage, PolicyRef, Rejection,
+    ResourceState, SchemaVersion, StoreMigrationData, StreamHead, StreamId, StreamVersion,
+    TenantId,
 };
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use thiserror::Error;
@@ -1072,6 +1075,205 @@ fn append_in_transaction(
         },
         recorded_at: request.recorded_at.clone(),
     })
+}
+
+impl SqliteEventStore {
+    /// Export a consistent, row-level snapshot of every kernel table for a
+    /// SQLite -> PostgreSQL migration. Raw receipt/evidence/audit bytes and
+    /// insertion order for audit/outbox rows are preserved.
+    pub fn export_migration(&self) -> Result<StoreMigrationData, SqliteStoreError> {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| SqliteStoreError::Io(std::io::Error::other("lock poisoned")))?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Deferred)?;
+        let streams = {
+            let mut stmt = tx.prepare(
+                "SELECT tenant_id, stream_id, stream_type, current_version, head_hash FROM streams ORDER BY tenant_id, stream_id",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok(MigrationStream {
+                    tenant_id: row.get(0)?,
+                    stream_id: row.get(1)?,
+                    stream_type: row.get(2)?,
+                    current_version: row.get(3)?,
+                    head_hash: row.get(4)?,
+                })
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        let events = {
+            let mut stmt = tx.prepare(
+                "SELECT tenant_id, stream_id, stream_version, event_id, event_type, schema_version, actor, recorded_at, command_id, policy_hash, previous_hash, content_bytes, envelope_bytes, event_hash FROM events ORDER BY tenant_id, stream_id, stream_version",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok(MigrationEvent {
+                    tenant_id: row.get(0)?,
+                    stream_id: row.get(1)?,
+                    stream_version: row.get(2)?,
+                    event_id: row.get(3)?,
+                    event_type: row.get(4)?,
+                    schema_version: row.get(5)?,
+                    actor: row.get(6)?,
+                    recorded_at: row.get(7)?,
+                    command_id: row.get(8)?,
+                    policy_hash: row.get(9)?,
+                    previous_hash: row.get(10)?,
+                    content_bytes: row.get(11)?,
+                    envelope_bytes: row.get(12)?,
+                    event_hash: row.get(13)?,
+                })
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        let commands = {
+            let mut stmt = tx.prepare(
+                "SELECT tenant_id, command_id, stream_id, actor, request_hash, policy_ref, outcome, decision_hash, rejection, event_from, event_to, result_version, head_hash, recorded_at FROM commands ORDER BY tenant_id, command_id",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok(MigrationCommand {
+                    tenant_id: row.get(0)?,
+                    command_id: row.get(1)?,
+                    stream_id: row.get(2)?,
+                    actor: row.get(3)?,
+                    request_hash: row.get(4)?,
+                    policy_ref: row.get(5)?,
+                    outcome: row.get(6)?,
+                    decision_hash: row.get(7)?,
+                    rejection: row.get(8)?,
+                    event_from: row.get(9)?,
+                    event_to: row.get(10)?,
+                    result_version: row.get(11)?,
+                    head_hash: row.get(12)?,
+                    recorded_at: row.get(13)?,
+                })
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        let decision_evidence = {
+            let mut stmt = tx.prepare(
+                "SELECT tenant_id, command_id, stream_id, decision_hash, evidence_bytes, recorded_at FROM decision_evidence ORDER BY tenant_id, command_id",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok(MigrationDecisionEvidence {
+                    tenant_id: row.get(0)?,
+                    command_id: row.get(1)?,
+                    stream_id: row.get(2)?,
+                    decision_hash: row.get(3)?,
+                    evidence_bytes: row.get(4)?,
+                    recorded_at: row.get(5)?,
+                })
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        let audit_records = {
+            let mut stmt = tx.prepare(
+                "SELECT tenant_id, audit_id, stream_id, engine_id, sequence, decision_hash, command_hash, policy_hash, record_bytes, record_hash, previous_hash, recorded_at FROM audit_records ORDER BY rowid",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok(MigrationAuditRecord {
+                    tenant_id: row.get(0)?,
+                    audit_id: row.get(1)?,
+                    stream_id: row.get(2)?,
+                    engine_id: row.get(3)?,
+                    sequence: row.get(4)?,
+                    decision_hash: row.get(5)?,
+                    command_hash: row.get(6)?,
+                    policy_hash: row.get(7)?,
+                    record_bytes: row.get(8)?,
+                    record_hash: row.get(9)?,
+                    previous_hash: row.get(10)?,
+                    recorded_at: row.get(11)?,
+                })
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        let outbox = {
+            let mut stmt = tx.prepare(
+                "SELECT tenant_id, message_id, stream_id, stream_version, destination, payload_bytes, status, attempt_count, available_at, claimed_by, published_at FROM outbox ORDER BY rowid",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok(MigrationOutbox {
+                    tenant_id: row.get(0)?,
+                    message_id: row.get(1)?,
+                    stream_id: row.get(2)?,
+                    stream_version: row.get(3)?,
+                    destination: row.get(4)?,
+                    payload_bytes: row.get(5)?,
+                    status: row.get(6)?,
+                    attempt_count: row.get(7)?,
+                    available_at: row.get(8)?,
+                    claimed_by: row.get(9)?,
+                    published_at: row.get(10)?,
+                })
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        let resource_locks = {
+            let mut stmt = tx.prepare(
+                "SELECT resource_id, holder, task_id, version, head_hash, contention_count FROM resource_locks ORDER BY resource_id",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok(MigrationResourceLock {
+                    resource_id: row.get(0)?,
+                    holder: row.get(1)?,
+                    task_id: row.get(2)?,
+                    version: row.get(3)?,
+                    head_hash: row.get(4)?,
+                    contention_count: row.get(5)?,
+                })
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        let snapshots = {
+            let mut stmt = tx.prepare(
+                "SELECT tenant_id, stream_id, stream_version, state_schema_version, state_bytes, state_hash, head_event_hash, policy_interpreter_version FROM snapshots ORDER BY tenant_id, stream_id, stream_version",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok(MigrationSnapshot {
+                    tenant_id: row.get(0)?,
+                    stream_id: row.get(1)?,
+                    stream_version: row.get(2)?,
+                    state_schema_version: row.get(3)?,
+                    state_bytes: row.get(4)?,
+                    state_hash: row.get(5)?,
+                    head_event_hash: row.get(6)?,
+                    policy_interpreter_version: row.get(7)?,
+                })
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        let policy_revisions = {
+            let mut stmt = tx.prepare(
+                "SELECT policy_id, version, content_hash, ruleset_hash, canonical_bytes, approval_context FROM policy_revisions ORDER BY policy_id, version",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok(MigrationPolicyRevision {
+                    policy_id: row.get(0)?,
+                    version: row.get(1)?,
+                    content_hash: row.get(2)?,
+                    ruleset_hash: row.get(3)?,
+                    canonical_bytes: row.get(4)?,
+                    approval_context: row.get(5)?,
+                })
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        tx.commit()?;
+        let mut data = StoreMigrationData {
+            streams,
+            events,
+            commands,
+            decision_evidence,
+            audit_records,
+            outbox,
+            resource_locks,
+            snapshots,
+            policy_revisions,
+        };
+        data.sort_deterministic();
+        Ok(data)
+    }
 }
 
 impl EventStore for SqliteEventStore {

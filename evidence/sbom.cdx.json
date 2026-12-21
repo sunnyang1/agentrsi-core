@@ -3718,7 +3718,7 @@
       },
       {
         "name": "agentrsi:lockfile:workspace",
-        "value": "a566210e943e0a14f7655277ab0ff927d8a2209b783ed02278010e98317b4fc0"
+        "value": "3a0bd4aad11cebfec173b3b2beb052a58e5d2865e40c5f01fd39ec96a394fd58"
       }
     ],
     "tools": {
@@ -3731,7 +3731,7 @@
       ]
     }
   },
-  "serialNumber": "urn:uuid:c72f27c2-7a2b-5592-b9b2-d5edf4313a46",
+  "serialNumber": "urn:uuid:db3c0f5d-44a5-5805-8db6-a48e3cb7b60e",
   "specVersion": "1.5",
   "version": 1
 }

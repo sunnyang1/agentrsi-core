@@ -972,6 +972,199 @@ pub struct OutboxMessage {
     pub payload: serde_json::Value,
 }
 
+// ---------------------------------------------------------------------------
+// Store migration rows (SQLite -> PostgreSQL)
+// ---------------------------------------------------------------------------
+
+/// Complete row-level snapshot of the kernel store tables. Used for an atomic,
+/// verifiable SQLite-to-PostgreSQL migration; all bytes and ordering-sensitive
+/// columns are preserved verbatim.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoreMigrationData {
+    #[serde(default)]
+    pub streams: Vec<MigrationStream>,
+    #[serde(default)]
+    pub events: Vec<MigrationEvent>,
+    #[serde(default)]
+    pub commands: Vec<MigrationCommand>,
+    #[serde(default)]
+    pub decision_evidence: Vec<MigrationDecisionEvidence>,
+    #[serde(default)]
+    pub audit_records: Vec<MigrationAuditRecord>,
+    #[serde(default)]
+    pub outbox: Vec<MigrationOutbox>,
+    #[serde(default)]
+    pub resource_locks: Vec<MigrationResourceLock>,
+    #[serde(default)]
+    pub snapshots: Vec<MigrationSnapshot>,
+    #[serde(default)]
+    pub policy_revisions: Vec<MigrationPolicyRevision>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MigrationStream {
+    pub tenant_id: String,
+    pub stream_id: String,
+    pub stream_type: String,
+    pub current_version: i64,
+    pub head_hash: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MigrationEvent {
+    pub tenant_id: String,
+    pub stream_id: String,
+    pub stream_version: i64,
+    pub event_id: String,
+    pub event_type: String,
+    pub schema_version: i64,
+    pub actor: String,
+    pub recorded_at: String,
+    pub command_id: String,
+    pub policy_hash: String,
+    pub previous_hash: String,
+    pub content_bytes: Vec<u8>,
+    pub envelope_bytes: Vec<u8>,
+    pub event_hash: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MigrationCommand {
+    pub tenant_id: String,
+    pub command_id: String,
+    pub stream_id: String,
+    pub actor: String,
+    pub request_hash: String,
+    pub policy_ref: Option<String>,
+    pub outcome: String,
+    pub decision_hash: String,
+    pub rejection: Option<String>,
+    pub event_from: Option<i64>,
+    pub event_to: Option<i64>,
+    pub result_version: i64,
+    pub head_hash: String,
+    pub recorded_at: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MigrationDecisionEvidence {
+    pub tenant_id: String,
+    pub command_id: String,
+    pub stream_id: String,
+    pub decision_hash: String,
+    pub evidence_bytes: Vec<u8>,
+    pub recorded_at: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MigrationAuditRecord {
+    pub tenant_id: String,
+    pub audit_id: String,
+    pub stream_id: String,
+    pub engine_id: String,
+    pub sequence: i64,
+    pub decision_hash: String,
+    pub command_hash: String,
+    pub policy_hash: String,
+    pub record_bytes: Vec<u8>,
+    pub record_hash: String,
+    pub previous_hash: String,
+    pub recorded_at: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MigrationOutbox {
+    pub tenant_id: String,
+    pub message_id: String,
+    pub stream_id: String,
+    pub stream_version: i64,
+    pub destination: String,
+    pub payload_bytes: Vec<u8>,
+    pub status: String,
+    pub attempt_count: i64,
+    pub available_at: String,
+    pub claimed_by: Option<String>,
+    pub published_at: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MigrationResourceLock {
+    pub resource_id: String,
+    pub holder: Option<String>,
+    pub task_id: Option<String>,
+    pub version: i64,
+    pub head_hash: String,
+    pub contention_count: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MigrationSnapshot {
+    pub tenant_id: String,
+    pub stream_id: String,
+    pub stream_version: i64,
+    pub state_schema_version: i64,
+    pub state_bytes: Vec<u8>,
+    pub state_hash: String,
+    pub head_event_hash: String,
+    pub policy_interpreter_version: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MigrationPolicyRevision {
+    pub policy_id: String,
+    pub version: i64,
+    pub content_hash: String,
+    pub ruleset_hash: String,
+    pub canonical_bytes: Vec<u8>,
+    pub approval_context: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MigrationReport {
+    pub status: String,
+    pub source_digest: String,
+    pub target_digest: String,
+    pub streams: usize,
+    pub events: usize,
+    pub commands: usize,
+    pub audit_records: usize,
+    pub outbox: usize,
+    pub snapshots: usize,
+}
+
+impl StoreMigrationData {
+    /// Sort non-ordering tables by their primary-key columns so equivalent
+    /// snapshots compare byte-for-byte across SQLite and PostgreSQL collations.
+    pub fn sort_deterministic(&mut self) {
+        self.streams
+            .sort_by(|a, b| (&a.tenant_id, &a.stream_id).cmp(&(&b.tenant_id, &b.stream_id)));
+        self.events.sort_by(|a, b| {
+            (&a.tenant_id, &a.stream_id, a.stream_version).cmp(&(
+                &b.tenant_id,
+                &b.stream_id,
+                b.stream_version,
+            ))
+        });
+        self.commands
+            .sort_by(|a, b| (&a.tenant_id, &a.command_id).cmp(&(&b.tenant_id, &b.command_id)));
+        self.decision_evidence
+            .sort_by(|a, b| (&a.tenant_id, &a.command_id).cmp(&(&b.tenant_id, &b.command_id)));
+        self.resource_locks
+            .sort_by(|a, b| a.resource_id.cmp(&b.resource_id));
+        self.snapshots.sort_by(|a, b| {
+            (&a.tenant_id, &a.stream_id, a.stream_version).cmp(&(
+                &b.tenant_id,
+                &b.stream_id,
+                b.stream_version,
+            ))
+        });
+        self.policy_revisions
+            .sort_by(|a, b| (&a.policy_id, a.version).cmp(&(&b.policy_id, b.version)));
+        // audit_records and outbox keep their insertion order (SQLite rowid /
+        // PostgreSQL ord); they are already returned in that stable order.
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AppendRequest {
     pub stream_id: StreamId,

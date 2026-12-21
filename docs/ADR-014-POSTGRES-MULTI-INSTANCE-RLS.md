@@ -225,6 +225,29 @@ command" (`Ok(None)`) from storage error. Locks use a poisoned-mutex error.
   isolation and v2→v3 outbox migrations. Remaining P2.0 work is the
   SQLite→PostgreSQL replay migration.
 
+## 10. P2.0 completion: SQLite→PostgreSQL replay migration (2026-12-21)
+
+- `SqliteEventStore::export_migration` reads every kernel table in one read
+  transaction into a `StoreMigrationData` snapshot: streams, events, commands,
+  decision evidence, audit records, outbox, resource locks, snapshots and
+  policy revisions. Raw bytes and audit/outbox insertion order are preserved.
+- `PostgresEventStore::import_migration` is one PostgreSQL transaction. It
+  refuses a non-empty target whose content differs from the source, copies all
+  rows, re-exports the target and compares a deterministic digest before
+  committing. Re-running against an identical target returns `already_migrated`.
+  Any insert or verification failure rolls the whole import back.
+- The migration connection must be the schema owner, superuser or hold
+  BYPASSRLS because it must read and verify all tenants. The application role
+  cannot run it.
+- PyO3 exports `migrate_sqlite_to_postgres_json(sqlite_path, postgres_url)`;
+  binding contract version is `adr-011-p2.0-migration-v8`.
+- Evidence: `pg_mig_01_sqlite_to_postgres_roundtrip_atomic_and_idempotent`
+  performs the real SQLite→PostgreSQL migration, exact export comparison,
+  idempotent re-run, non-empty target refusal and forced-failure rollback.
+  The live Python E2E migrated a SQLite KernelSession stream and compared
+  state, events, audit and outbox with PostgreSQL. Local gates: 135 Rust /
+  22 SQLite / 19 PostgreSQL / 99 Python (7 skipped).
+
 ## Consequences
 
 - Positive: authoritative store works across multiple application instances;

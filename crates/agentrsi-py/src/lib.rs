@@ -26,8 +26,8 @@ use agentrsi_store_postgres::PostgresEventStore;
 use agentrsi_store_sqlite::SqliteEventStore;
 use agentrsi_types::{
     AppendError, AppendReceipt, AppendRequest, AuditRecord, CommandContext, CommandOutcome,
-    EventEnvelope, EventId, OutboxMessage, PolicySnapshot, ResourceState, StreamHead, StreamId,
-    StreamVersion, TenantId,
+    EventEnvelope, EventId, MigrationReport, OutboxMessage, PolicySnapshot, ResourceState,
+    StreamHead, StreamId, StreamVersion, TenantId,
 };
 
 /// decide_json(command_json, state_json, context_json, policy_json,
@@ -243,6 +243,27 @@ fn legacy_hash_json(event_json: &str) -> PyResult<String> {
             .unwrap_or(""),
     );
     Ok(hash.to_hex())
+}
+
+/// migrate_sqlite_to_postgres_json(sqlite_path, postgres_url) -> JSON report
+///
+/// One atomic, verified row-level migration. Re-running against an already
+/// identical PostgreSQL target returns `{"status":"already_migrated"}`;
+/// a non-empty, different target is refused. The PostgreSQL connection must
+/// be the schema owner or have BYPASSRLS.
+#[pyfunction]
+fn migrate_sqlite_to_postgres_json(sqlite_path: &str, postgres_url: &str) -> PyResult<String> {
+    let source = SqliteEventStore::open(Path::new(sqlite_path))
+        .map_err(|e| PyValueError::new_err(format!("open SQLite migration source: {e}")))?;
+    let data = source
+        .export_migration()
+        .map_err(|e| PyValueError::new_err(format!("export SQLite migration source: {e}")))?;
+    let target = PostgresEventStore::connect(postgres_url)
+        .map_err(|e| PyValueError::new_err(format!("connect PostgreSQL migration target: {e}")))?;
+    let report: MigrationReport = target
+        .import_migration(&data)
+        .map_err(|e| PyValueError::new_err(format!("import PostgreSQL migration target: {e}")))?;
+    serde_json::to_string(&report).map_err(|e| PyValueError::new_err(e.to_string()))
 }
 
 /// Authoritative store backend for one session: SQLite, PostgreSQL, or
@@ -1141,6 +1162,7 @@ fn agentrsi_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(fold_json, m)?)?;
     m.add_function(wrap_pyfunction!(verify_jsonl_binding, m)?)?;
     m.add_function(wrap_pyfunction!(legacy_hash_json, m)?)?;
+    m.add_function(wrap_pyfunction!(migrate_sqlite_to_postgres_json, m)?)?;
     m.add_class::<KernelSession>()?;
     m.add(
         "DECISION_CONTEXT_SCHEMA_VERSION",
@@ -1154,4 +1176,4 @@ fn agentrsi_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
 /// Binding contract version checked by Python on load so a stale `.pyd`
 /// build (pre-tenant-namespace or pre-ADR-011) fails closed instead of being
 /// silently used.
-pub const KERNEL_CONTRACT_VERSION: &str = "adr-011-p2.0-outbox-v7";
+pub const KERNEL_CONTRACT_VERSION: &str = "adr-011-p2.0-migration-v8";
