@@ -21,7 +21,8 @@
 | Scorecard | 严格支配 | 支配矩阵 | `agentrsi-evolution::tests::strict_dominance_matches_python` |
 | Approval | 审批域绑定与职责分离 | 域签名与多签去重 | `agentrsi-evolution::verify_approvals` |
 | Commit–reveal | 承诺绑定防替换 | reveal 不一致即失败 | `agentrsi-evolution::tests::commit_reveal_detects_substitution` |
-| Checkpoint | 按流 ID 排序，无全局时钟 | 顺序无关摘要 | `agentrsi-evolution::tests::checkpoint_digest_is_order_independent` |
+| Checkpoint V2 | 按流 ID 排序，无全局时钟（只读兼容） | 顺序无关摘要 | `agentrsi-evolution::tests::checkpoint_digest_is_order_independent` |
+| Checkpoint V3 | 按 `(tenant, stream_id, stream_version, head_hash)` 排序 | 租户绑定且顺序无关的摘要/签名 | `agentrsi-evolution::tests::checkpoint_digest_v3_is_order_independent_for_all_permutations`、`checkpoint_v3_signatures_are_domain_separated_and_bind_tenant` |
 | Saga | 跨流显式编排 | 计划稳定 / 冲突分支记录 | `agentrsi-runtime::saga::tests::*` |
 
 ## 未决边界

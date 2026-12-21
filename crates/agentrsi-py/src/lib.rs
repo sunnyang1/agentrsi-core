@@ -970,4 +970,4 @@ fn agentrsi_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
 /// Binding contract version checked by Python on load so a stale `.pyd`
 /// build (pre-tenant-namespace or pre-ADR-011) fails closed instead of being
 /// silently used.
-pub const KERNEL_CONTRACT_VERSION: &str = "adr-011-p1-signed-evidence-v3";
+pub const KERNEL_CONTRACT_VERSION: &str = "adr-011-p0.4-tenant-audit-v4";

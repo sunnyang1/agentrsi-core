@@ -13,12 +13,18 @@
 use std::collections::BTreeSet;
 
 use agentrsi_audit::Keyring;
-use agentrsi_codec::{TRANSPARENCY_ENTRY_DOMAIN_V2, TRANSPARENCY_TREE_HEAD_DOMAIN_V2};
+use agentrsi_codec::{
+    TRANSPARENCY_ENTRY_DOMAIN_V2, TRANSPARENCY_ENTRY_DOMAIN_V3, TRANSPARENCY_TREE_HEAD_DOMAIN_V2,
+    TRANSPARENCY_TREE_HEAD_DOMAIN_V3,
+};
 use agentrsi_crypto::{sha256, sign_domain, verify_domain};
-use agentrsi_evolution::{checkpoint_digest, verify_checkpoint_signature, EvolutionError};
+use agentrsi_evolution::{
+    checkpoint_digest, checkpoint_digest_v3, parse_checkpoint_heads_v3,
+    verify_checkpoint_signature, verify_checkpoint_signature_v3, CheckpointHeadV3, EvolutionError,
+};
 use agentrsi_types::{ActorId, EventSignature, Hash256};
 use ed25519_dalek::{SigningKey, VerifyingKey};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use thiserror::Error;
 
 pub mod merkle;
@@ -28,6 +34,15 @@ pub use merkle::{
 };
 
 pub const ARCHIVE_SCHEMA: &str = "agentrsi.transparency-archive.v1";
+/// Archive schema that commits V3 tenant-bound checkpoint stream heads. The
+/// legacy V1 schema remains verifiable read-only and is never rewritten. The
+/// schema is versioned as v3 to match the V3 checkpoint heads; a v2 archive
+/// schema was never defined and remains unsupported.
+pub const ARCHIVE_SCHEMA_V3: &str = "agentrsi.transparency-archive.v3";
+/// Alias schema used by early V3 archive drafts. It is accepted only when the
+/// document actually carries V3 tenant-bound stream heads; a legacy-shaped
+/// archive merely renamed to `.v2` remains unsupported.
+pub const ARCHIVE_SCHEMA_V2: &str = "agentrsi.transparency-archive.v2";
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum TransparencyError {
@@ -63,6 +78,26 @@ pub fn compute_entry_hash(
 ) -> Hash256 {
     let mut buf = Vec::new();
     buf.extend_from_slice(TRANSPARENCY_ENTRY_DOMAIN_V2);
+    put_len_prefixed(&mut buf, log_id);
+    buf.extend_from_slice(&index.to_be_bytes());
+    buf.extend_from_slice(prev_entry_hash.as_bytes());
+    put_len_prefixed(&mut buf, checkpoint_id);
+    buf.extend_from_slice(checkpoint_digest.as_bytes());
+    sha256(&buf)
+}
+
+/// V2-image archive entry hash for entries whose checkpoint digest is a V3
+/// tenant-bound digest. Uses a separate domain from V1 archives so an entry
+/// hash computed under one archive format can never be replayed under another.
+pub fn compute_entry_hash_v3(
+    log_id: &str,
+    index: u64,
+    prev_entry_hash: Hash256,
+    checkpoint_id: &str,
+    checkpoint_digest: Hash256,
+) -> Hash256 {
+    let mut buf = Vec::new();
+    buf.extend_from_slice(TRANSPARENCY_ENTRY_DOMAIN_V3);
     put_len_prefixed(&mut buf, log_id);
     buf.extend_from_slice(&index.to_be_bytes());
     buf.extend_from_slice(prev_entry_hash.as_bytes());
@@ -119,6 +154,44 @@ pub fn verify_tree_head_signature(
     .map_err(|_| TransparencyError::Crypto("tree head witness signature invalid".into()))
 }
 
+/// Sign a V2-image archive tree head (whose checkpoints carry V3 heads) in a
+/// separate domain from V1 archives.
+pub fn sign_tree_head_v3(
+    log_id: &str,
+    tree_size: u64,
+    root_hash: Hash256,
+    key: &SigningKey,
+    signer: ActorId,
+    key_version: u32,
+) -> EventSignature {
+    let signature_hex = sign_domain(
+        key,
+        TRANSPARENCY_TREE_HEAD_DOMAIN_V3,
+        &tree_head_signing_message(log_id, tree_size, root_hash),
+    );
+    EventSignature {
+        signer,
+        key_version,
+        signature_hex,
+    }
+}
+
+pub fn verify_tree_head_signature_v3(
+    key: &VerifyingKey,
+    log_id: &str,
+    tree_size: u64,
+    root_hash: Hash256,
+    signature: &EventSignature,
+) -> Result<(), TransparencyError> {
+    verify_domain(
+        key,
+        TRANSPARENCY_TREE_HEAD_DOMAIN_V3,
+        &tree_head_signing_message(log_id, tree_size, root_hash),
+        &signature.signature_hex,
+    )
+    .map_err(|_| TransparencyError::Crypto("tree head witness signature invalid".into()))
+}
+
 /// One committed checkpoint in the transparency log.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArchiveEntry {
@@ -129,6 +202,29 @@ pub struct ArchiveEntry {
     pub prev_entry_hash: Hash256,
     pub entry_hash: Hash256,
     pub witness_signatures: Vec<EventSignature>,
+}
+
+/// Archive entry whose stream heads carry the complete V3 stream identity.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArchiveEntryV3 {
+    pub index: u64,
+    pub checkpoint_id: String,
+    #[serde(deserialize_with = "deserialize_checkpoint_heads_v3")]
+    pub stream_heads: Vec<CheckpointHeadV3>,
+    pub checkpoint_digest: Hash256,
+    pub prev_entry_hash: Hash256,
+    pub entry_hash: Hash256,
+    pub witness_signatures: Vec<EventSignature>,
+}
+
+fn deserialize_checkpoint_heads_v3<'de, D>(
+    deserializer: D,
+) -> Result<Vec<CheckpointHeadV3>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    parse_checkpoint_heads_v3(&value).map_err(serde::de::Error::custom)
 }
 
 /// Witness-signed commitment to the whole archive.
@@ -146,6 +242,21 @@ pub struct Archive {
     pub log_id: String,
     pub entries: Vec<ArchiveEntry>,
     pub tree_head: TreeHead,
+}
+
+/// V2-image archive document (schema `agentrsi.transparency-archive.v2`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArchiveV3 {
+    pub schema: String,
+    pub log_id: String,
+    pub entries: Vec<ArchiveEntryV3>,
+    pub tree_head: TreeHead,
+}
+
+impl ArchiveV3 {
+    pub fn entry_hashes(&self) -> Vec<Hash256> {
+        self.entries.iter().map(|e| e.entry_hash).collect()
+    }
 }
 
 impl Archive {
@@ -249,6 +360,110 @@ impl ArchiveDraft {
         let root_hash = self.root()?;
         Ok(Archive {
             schema: ARCHIVE_SCHEMA.to_string(),
+            log_id: self.log_id,
+            tree_head: TreeHead {
+                tree_size: self.entries.len() as u64,
+                root_hash,
+                witness_signatures: tree_head_witness_signatures,
+            },
+            entries: self.entries,
+        })
+    }
+}
+
+/// Builder for the tenant-bound archive schema. It mirrors [`ArchiveDraft`]
+/// but uses V3 checkpoints, V3 witness domains and V3 entry hashes.
+pub struct ArchiveDraftV3 {
+    log_id: String,
+    entries: Vec<ArchiveEntryV3>,
+    seen: BTreeSet<(String, Hash256)>,
+}
+
+impl ArchiveDraftV3 {
+    pub fn new(log_id: &str) -> Result<Self, TransparencyError> {
+        if log_id.trim().is_empty() {
+            return Err(TransparencyError::Invalid(
+                "log_id must not be empty".into(),
+            ));
+        }
+        Ok(Self {
+            log_id: log_id.to_string(),
+            entries: Vec::new(),
+            seen: BTreeSet::new(),
+        })
+    }
+
+    pub fn log_id(&self) -> &str {
+        &self.log_id
+    }
+
+    pub fn entries(&self) -> &[ArchiveEntryV3] {
+        &self.entries
+    }
+
+    pub fn append(
+        &mut self,
+        checkpoint_id: &str,
+        stream_heads: Vec<CheckpointHeadV3>,
+        witness_signatures: Vec<EventSignature>,
+    ) -> Result<&ArchiveEntryV3, TransparencyError> {
+        if checkpoint_id.trim().is_empty() {
+            return Err(TransparencyError::Invalid(
+                "checkpoint_id must not be empty".into(),
+            ));
+        }
+        if stream_heads.is_empty() {
+            return Err(TransparencyError::Invalid(
+                "stream_heads must not be empty".into(),
+            ));
+        }
+        let digest = checkpoint_digest_v3(&stream_heads)
+            .map_err(|e| TransparencyError::Invalid(format!("bad stream heads: {e}")))?;
+        if !self.seen.insert((checkpoint_id.to_string(), digest)) {
+            return Err(TransparencyError::DuplicateCheckpoint(format!(
+                "{checkpoint_id} {}",
+                digest.to_hex()
+            )));
+        }
+        let index = self.entries.len() as u64;
+        let prev_entry_hash = self
+            .entries
+            .last()
+            .map(|e| e.entry_hash)
+            .unwrap_or(Hash256::ZERO);
+        let entry_hash =
+            compute_entry_hash_v3(&self.log_id, index, prev_entry_hash, checkpoint_id, digest);
+        self.entries.push(ArchiveEntryV3 {
+            index,
+            checkpoint_id: checkpoint_id.to_string(),
+            stream_heads,
+            checkpoint_digest: digest,
+            prev_entry_hash,
+            entry_hash,
+            witness_signatures,
+        });
+        Ok(self.entries.last().expect("entry just pushed"))
+    }
+
+    pub fn entry_hashes(&self) -> Vec<Hash256> {
+        self.entries.iter().map(|e| e.entry_hash).collect()
+    }
+
+    pub fn root(&self) -> Result<Hash256, TransparencyError> {
+        if self.entries.is_empty() {
+            return Err(TransparencyError::EmptyArchive);
+        }
+        merkle_root(&self.entry_hashes())
+            .map_err(|e| TransparencyError::Invalid(format!("merkle root: {e}")))
+    }
+
+    pub fn seal(
+        self,
+        tree_head_witness_signatures: Vec<EventSignature>,
+    ) -> Result<ArchiveV3, TransparencyError> {
+        let root_hash = self.root()?;
+        Ok(ArchiveV3 {
+            schema: ARCHIVE_SCHEMA_V3.to_string(),
             log_id: self.log_id,
             tree_head: TreeHead {
                 tree_size: self.entries.len() as u64,
@@ -385,6 +600,26 @@ fn structure_failure(
     report
 }
 
+/// True when the first archive entry uses V3 tenant-bound stream heads
+/// (objects or 4-element `[tenant, stream_id, version, head_hash]` arrays).
+fn archive_has_v3_heads(value: &serde_json::Value) -> bool {
+    let Some(heads) = value
+        .get("entries")
+        .and_then(|v| v.as_array())
+        .and_then(|entries| entries.first())
+        .and_then(|entry| entry.get("stream_heads"))
+        .and_then(|v| v.as_array())
+    else {
+        return false;
+    };
+    !heads.is_empty()
+        && heads.iter().all(|head| match head {
+            serde_json::Value::Object(_) => true,
+            serde_json::Value::Array(parts) => parts.len() == 4,
+            _ => false,
+        })
+}
+
 /// Verify a raw archive JSON document (structure, entry chain, Merkle root,
 /// entry witness signatures and tree head witness signatures).
 pub fn verify_archive_value(
@@ -402,6 +637,23 @@ pub fn verify_archive_value(
                 serde_json::json!({"error_code": "archive_schema_missing"}),
                 min_witnesses,
             )
+        }
+        Some(schema)
+            if schema == ARCHIVE_SCHEMA_V3
+                || (schema == ARCHIVE_SCHEMA_V2 && archive_has_v3_heads(value)) =>
+        {
+            let archive: ArchiveV3 = match serde_json::from_value(value.clone()) {
+                Ok(archive) => archive,
+                Err(e) => {
+                    return structure_failure(
+                        value,
+                        ArchiveStatus::Fail,
+                        serde_json::json!({"error_code": "invalid_archive", "detail": e.to_string()}),
+                        min_witnesses,
+                    )
+                }
+            };
+            return verify_parsed_archive_v3(&archive, keyring, min_witnesses);
         }
         Some(schema) if schema != ARCHIVE_SCHEMA => {
             return structure_failure(
@@ -495,6 +747,25 @@ pub fn verify_parsed_archive(
                 "error_code": "empty_stream_heads",
                 "entry_index": entry.index,
                 "checkpoint_id": entry.checkpoint_id,
+            }));
+            return report;
+        }
+        // The V1 checkpoint head carries no tenant. A legacy entry that names
+        // the same stream id twice cannot be interpreted without guessing
+        // which tenant owned which head, so it is explicitly unsupported
+        // rather than verified under an ambiguous identity.
+        let mut legacy_streams: BTreeSet<&str> = BTreeSet::new();
+        if entry
+            .stream_heads
+            .iter()
+            .any(|(id, _, _)| !legacy_streams.insert(id.as_str()))
+        {
+            report.status = ArchiveStatus::Unsupported;
+            report.first_divergence = Some(serde_json::json!({
+                "error_code": "ambiguous_tenant_identity",
+                "entry_index": entry.index,
+                "checkpoint_id": entry.checkpoint_id,
+                "detail": "legacy V2 stream heads repeat a stream_id without tenant identity",
             }));
             return report;
         }
@@ -794,6 +1065,385 @@ pub fn verify_parsed_archive(
     report
 }
 
+/// Verify a tenant-bound archive document (schema v2). This is the read/write
+/// format for new archives; it uses V3 checkpoint digests and V3 witness
+/// domains throughout. The legacy V1 verifier is never modified.
+pub fn verify_parsed_archive_v3(
+    archive: &ArchiveV3,
+    keyring: &Keyring,
+    min_witnesses: usize,
+) -> ArchiveReport {
+    let min_witnesses = min_witnesses.max(1);
+    let mut report = empty_report(
+        &archive.log_id,
+        archive.entries.len() as u64,
+        Some(archive.tree_head.root_hash),
+        min_witnesses,
+    );
+
+    // ---- L1 structure, canonical V3 checkpoint digest and hash chain ----
+    if archive.schema != ARCHIVE_SCHEMA_V3 && archive.schema != ARCHIVE_SCHEMA_V2 {
+        report.status = ArchiveStatus::Unsupported;
+        report.first_divergence = Some(serde_json::json!({
+            "error_code": "unsupported_archive_schema",
+            "schema": archive.schema,
+            "expected": ARCHIVE_SCHEMA_V3,
+        }));
+        return report;
+    }
+    if archive.log_id.trim().is_empty() {
+        report.status = ArchiveStatus::Fail;
+        report.first_divergence = Some(serde_json::json!({"error_code": "empty_log_id"}));
+        return report;
+    }
+    if archive.entries.is_empty() {
+        report.status = ArchiveStatus::Fail;
+        report.first_divergence = Some(serde_json::json!({"error_code": "empty_archive"}));
+        return report;
+    }
+
+    let mut seen: BTreeSet<(String, Hash256)> = BTreeSet::new();
+    let mut hashes: Vec<Hash256> = Vec::with_capacity(archive.entries.len());
+    for (pos, entry) in archive.entries.iter().enumerate() {
+        let index = pos as u64;
+        let expected_prev = hashes.last().copied().unwrap_or(Hash256::ZERO);
+        if entry.index != index {
+            report.status = ArchiveStatus::Fail;
+            report.first_divergence = Some(serde_json::json!({
+                "error_code": "entry_index_mismatch",
+                "position": pos,
+                "expected_index": index,
+                "declared_index": entry.index,
+            }));
+            return report;
+        }
+        if entry.checkpoint_id.trim().is_empty() {
+            report.status = ArchiveStatus::Fail;
+            report.first_divergence = Some(serde_json::json!({
+                "error_code": "empty_checkpoint_id",
+                "entry_index": entry.index,
+            }));
+            return report;
+        }
+        if entry.stream_heads.is_empty() {
+            report.status = ArchiveStatus::Fail;
+            report.first_divergence = Some(serde_json::json!({
+                "error_code": "empty_stream_heads",
+                "entry_index": entry.index,
+                "checkpoint_id": entry.checkpoint_id,
+            }));
+            return report;
+        }
+        let mut identities: BTreeSet<(&str, &str)> = BTreeSet::new();
+        if entry
+            .stream_heads
+            .iter()
+            .any(|head| !identities.insert((head.tenant.as_str(), head.stream_id.as_str())))
+        {
+            report.status = ArchiveStatus::Fail;
+            report.first_divergence = Some(serde_json::json!({
+                "error_code": "duplicate_stream_identity",
+                "entry_index": entry.index,
+                "checkpoint_id": entry.checkpoint_id,
+            }));
+            return report;
+        }
+        let computed_digest = match checkpoint_digest_v3(&entry.stream_heads) {
+            Ok(digest) => digest,
+            Err(e) => {
+                report.status = ArchiveStatus::Fail;
+                report.first_divergence = Some(serde_json::json!({
+                    "error_code": "invalid_stream_heads",
+                    "entry_index": entry.index,
+                    "detail": e.to_string(),
+                }));
+                return report;
+            }
+        };
+        if computed_digest != entry.checkpoint_digest {
+            report.status = ArchiveStatus::Fail;
+            report.first_divergence = Some(serde_json::json!({
+                "error_code": "entry_checkpoint_digest_mismatch",
+                "entry_index": entry.index,
+                "checkpoint_id": entry.checkpoint_id,
+                "expected_digest": computed_digest.to_hex(),
+                "declared_digest": entry.checkpoint_digest.to_hex(),
+            }));
+            return report;
+        }
+        if entry.prev_entry_hash != expected_prev {
+            report.status = ArchiveStatus::Fail;
+            report.first_divergence = Some(serde_json::json!({
+                "error_code": "entry_prev_hash_mismatch",
+                "entry_index": entry.index,
+                "expected_prev": expected_prev.to_hex(),
+                "declared_prev": entry.prev_entry_hash.to_hex(),
+            }));
+            return report;
+        }
+        let computed_hash = compute_entry_hash_v3(
+            &archive.log_id,
+            index,
+            expected_prev,
+            &entry.checkpoint_id,
+            computed_digest,
+        );
+        if computed_hash != entry.entry_hash {
+            report.status = ArchiveStatus::Fail;
+            report.first_divergence = Some(serde_json::json!({
+                "error_code": "entry_hash_mismatch",
+                "entry_index": entry.index,
+                "checkpoint_id": entry.checkpoint_id,
+                "expected_hash": computed_hash.to_hex(),
+                "declared_hash": entry.entry_hash.to_hex(),
+            }));
+            return report;
+        }
+        if !seen.insert((entry.checkpoint_id.clone(), computed_digest)) {
+            report.status = ArchiveStatus::Fail;
+            report.first_divergence = Some(serde_json::json!({
+                "error_code": "duplicate_checkpoint_entry",
+                "entry_index": entry.index,
+                "checkpoint_id": entry.checkpoint_id,
+                "checkpoint_digest": computed_digest.to_hex(),
+            }));
+            return report;
+        }
+        report.entries_verified += 1;
+        hashes.push(computed_hash);
+    }
+
+    let computed_root = match merkle_root(&hashes) {
+        Ok(root) => root,
+        Err(e) => {
+            report.status = ArchiveStatus::Fail;
+            report.first_divergence = Some(serde_json::json!({
+                "error_code": "merkle_root_failed",
+                "detail": e.to_string(),
+            }));
+            return report;
+        }
+    };
+    report.root_hash = Some(computed_root);
+    if archive.tree_head.tree_size != archive.entries.len() as u64 {
+        report.status = ArchiveStatus::Fail;
+        report.first_divergence = Some(serde_json::json!({
+            "error_code": "tree_head_size_mismatch",
+            "declared_tree_size": archive.tree_head.tree_size,
+            "entry_count": archive.entries.len(),
+        }));
+        return report;
+    }
+    if archive.tree_head.root_hash != computed_root {
+        report.status = ArchiveStatus::Fail;
+        report.first_divergence = Some(serde_json::json!({
+            "error_code": "tree_head_root_mismatch",
+            "declared_root_hash": archive.tree_head.root_hash.to_hex(),
+            "computed_root_hash": computed_root.to_hex(),
+        }));
+        return report;
+    }
+
+    // ---- L3 witness signatures: entry checkpoints first, then tree head ----
+    let mut first_fail: Option<serde_json::Value> = None;
+    let mut first_missing: Option<(serde_json::Value, String)> = None;
+
+    for entry in &archive.entries {
+        let mut entry_distinct: BTreeSet<String> = BTreeSet::new();
+        for (wit_idx, sig) in entry.witness_signatures.iter().enumerate() {
+            report.entry_witness_signatures_checked += 1;
+            if sig.signer.as_str().trim().is_empty() {
+                first_fail.get_or_insert_with(|| {
+                    serde_json::json!({
+                        "error_code": "invalid_witness_entry",
+                        "scope": "entry",
+                        "entry_index": entry.index,
+                        "witness_index": wit_idx,
+                        "detail": "empty signer",
+                    })
+                });
+                continue;
+            }
+            match keyring.lookup(sig.signer.as_str(), sig.key_version) {
+                None => {
+                    first_missing.get_or_insert_with(|| {
+                        (
+                            serde_json::json!({
+                                "error_code": "missing_public_key",
+                                "scope": "entry",
+                                "entry_index": entry.index,
+                                "witness_index": wit_idx,
+                                "signer": sig.signer.as_str(),
+                                "key_version": sig.key_version,
+                            }),
+                            format!(
+                                "missing witness key {}@v{}",
+                                sig.signer.as_str(),
+                                sig.key_version
+                            ),
+                        )
+                    });
+                }
+                Some(key) => match verify_checkpoint_signature_v3(
+                    key,
+                    &entry.checkpoint_id,
+                    entry.checkpoint_digest,
+                    sig,
+                ) {
+                    Ok(()) => {
+                        report.entry_witness_signatures_verified += 1;
+                        entry_distinct.insert(sig.signer.as_str().to_string());
+                    }
+                    Err(e) => {
+                        let detail = match e {
+                            EvolutionError::Approval(_) => "signature invalid".to_string(),
+                            other => other.to_string(),
+                        };
+                        first_fail.get_or_insert_with(|| {
+                            serde_json::json!({
+                                "error_code": "entry_witness_signature_invalid",
+                                "scope": "entry",
+                                "entry_index": entry.index,
+                                "checkpoint_id": entry.checkpoint_id,
+                                "witness_index": wit_idx,
+                                "signer": sig.signer.as_str(),
+                                "key_version": sig.key_version,
+                                "detail": detail,
+                            })
+                        });
+                    }
+                },
+            }
+        }
+        if entry.witness_signatures.is_empty() {
+            first_missing.get_or_insert_with(|| {
+                (
+                    serde_json::json!({
+                        "error_code": "missing_entry_witnesses",
+                        "scope": "entry",
+                        "entry_index": entry.index,
+                        "checkpoint_id": entry.checkpoint_id,
+                    }),
+                    format!("entry {} has no witness signatures", entry.index),
+                )
+            });
+        } else if entry_distinct.len() < min_witnesses {
+            first_missing.get_or_insert_with(|| {
+                (
+                    serde_json::json!({
+                        "error_code": "insufficient_entry_witnesses",
+                        "scope": "entry",
+                        "entry_index": entry.index,
+                        "checkpoint_id": entry.checkpoint_id,
+                        "required": min_witnesses,
+                        "verified_distinct": entry_distinct.len(),
+                    }),
+                    format!(
+                        "entry {} verified {} distinct witness signatures, required {}",
+                        entry.index,
+                        entry_distinct.len(),
+                        min_witnesses
+                    ),
+                )
+            });
+        }
+    }
+
+    let mut tree_head_distinct: BTreeSet<String> = BTreeSet::new();
+    for (wit_idx, sig) in archive.tree_head.witness_signatures.iter().enumerate() {
+        report.tree_head_witness_signatures_checked += 1;
+        if sig.signer.as_str().trim().is_empty() {
+            first_fail.get_or_insert_with(|| {
+                serde_json::json!({
+                    "error_code": "invalid_witness_entry",
+                    "scope": "tree_head",
+                    "witness_index": wit_idx,
+                    "detail": "empty signer",
+                })
+            });
+            continue;
+        }
+        match keyring.lookup(sig.signer.as_str(), sig.key_version) {
+            None => {
+                first_missing.get_or_insert_with(|| {
+                    (
+                        serde_json::json!({
+                            "error_code": "missing_public_key",
+                            "scope": "tree_head",
+                            "witness_index": wit_idx,
+                            "signer": sig.signer.as_str(),
+                            "key_version": sig.key_version,
+                        }),
+                        format!(
+                            "missing tree head witness key {}@v{}",
+                            sig.signer.as_str(),
+                            sig.key_version
+                        ),
+                    )
+                });
+            }
+            Some(key) => match verify_tree_head_signature_v3(
+                key,
+                &archive.log_id,
+                archive.tree_head.tree_size,
+                archive.tree_head.root_hash,
+                sig,
+            ) {
+                Ok(()) => {
+                    report.tree_head_witness_signatures_verified += 1;
+                    tree_head_distinct.insert(sig.signer.as_str().to_string());
+                }
+                Err(e) => {
+                    first_fail.get_or_insert_with(|| {
+                        serde_json::json!({
+                            "error_code": "tree_head_signature_invalid",
+                            "scope": "tree_head",
+                            "witness_index": wit_idx,
+                            "signer": sig.signer.as_str(),
+                            "key_version": sig.key_version,
+                            "detail": e.to_string(),
+                        })
+                    });
+                }
+            },
+        }
+    }
+    report.tree_head_distinct_witnesses = tree_head_distinct.len() as u64;
+    if archive.tree_head.witness_signatures.is_empty() {
+        first_missing.get_or_insert_with(|| {
+            (
+                serde_json::json!({"error_code": "missing_tree_head_witnesses"}),
+                "tree head has no witness signatures".to_string(),
+            )
+        });
+    } else if tree_head_distinct.len() < min_witnesses {
+        first_missing.get_or_insert_with(|| {
+            (
+                serde_json::json!({
+                    "error_code": "insufficient_tree_head_witnesses",
+                    "required": min_witnesses,
+                    "verified_distinct": tree_head_distinct.len(),
+                }),
+                format!(
+                    "tree head verified {} distinct witness signatures, required {}",
+                    tree_head_distinct.len(),
+                    min_witnesses
+                ),
+            )
+        });
+    }
+
+    if let Some(fail) = first_fail {
+        report.status = ArchiveStatus::Fail;
+        report.first_divergence = Some(fail);
+    } else if let Some((missing, gap)) = first_missing {
+        report.status = ArchiveStatus::MissingEvidence;
+        report.first_divergence = Some(missing);
+        report.evidence_gap = Some(gap);
+    }
+    report
+}
+
 enum Issue {
     Fail(serde_json::Value),
     Missing(serde_json::Value, String),
@@ -921,6 +1571,98 @@ fn check_checkpoint_inclusion(
     })
 }
 
+fn check_checkpoint_inclusion_v3(
+    archive: &ArchiveV3,
+    entry_hashes: &[Hash256],
+    checkpoint: &serde_json::Value,
+) -> Result<CheckpointInclusionReport, Issue> {
+    let invalid = |detail: String| {
+        Issue::Fail(serde_json::json!({
+            "error_code": "invalid_checkpoint",
+            "detail": detail,
+        }))
+    };
+    let checkpoint_id = checkpoint
+        .get("checkpoint_id")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| invalid("missing checkpoint_id".into()))?;
+    let heads_value = checkpoint
+        .get("stream_heads")
+        .ok_or_else(|| invalid("missing stream_heads".into()))?;
+    let heads: Vec<CheckpointHeadV3> = parse_checkpoint_heads_v3(heads_value)
+        .map_err(|e| invalid(format!("bad stream_heads: {e}")))?;
+    if heads.is_empty() {
+        return Err(invalid("empty stream_heads".into()));
+    }
+    let computed = checkpoint_digest_v3(&heads).map_err(|e| invalid(e.to_string()))?;
+    let declared = checkpoint
+        .get("digest")
+        .and_then(|v| v.as_str())
+        .and_then(|s| Hash256::from_hex(s).ok())
+        .ok_or_else(|| invalid("missing or invalid digest".into()))?;
+    if declared != computed {
+        return Err(Issue::Fail(serde_json::json!({
+            "error_code": "invalid_checkpoint_digest",
+            "checkpoint_id": checkpoint_id,
+            "expected_digest": computed.to_hex(),
+            "declared_digest": declared.to_hex(),
+        })));
+    }
+    let matches: Vec<usize> = archive
+        .entries
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.checkpoint_id == checkpoint_id && e.checkpoint_digest == computed)
+        .map(|(index, _)| index)
+        .collect();
+    let index = match matches.as_slice() {
+        [] => {
+            return Err(Issue::Fail(serde_json::json!({
+                "error_code": "checkpoint_not_in_archive",
+                "checkpoint_id": checkpoint_id,
+                "checkpoint_digest": computed.to_hex(),
+            })))
+        }
+        [only] => *only,
+        _ => {
+            return Err(Issue::Fail(serde_json::json!({
+                "error_code": "ambiguous_checkpoint_entry",
+                "checkpoint_id": checkpoint_id,
+                "checkpoint_digest": computed.to_hex(),
+            })))
+        }
+    };
+    let tree_size = archive.entries.len();
+    let entry_hash = entry_hashes[index];
+    let root_hash = archive.tree_head.root_hash;
+    let proof = inclusion_proof(entry_hashes, index).map_err(|e| {
+        Issue::Fail(serde_json::json!({
+            "error_code": "inclusion_proof_failed",
+            "detail": e.to_string(),
+        }))
+    })?;
+    if !verify_inclusion_proof(&entry_hash, index, tree_size, &proof, &root_hash) {
+        return Err(Issue::Fail(serde_json::json!({
+            "error_code": "inclusion_proof_invalid",
+            "checkpoint_id": checkpoint_id,
+            "entry_index": index,
+        })));
+    }
+    Ok(CheckpointInclusionReport {
+        checkpoint_id: checkpoint_id.to_string(),
+        checkpoint_digest: computed,
+        included: true,
+        verified: true,
+        entry_index: index as u64,
+        entry_hash,
+        leaf_hash: leaf_hash(&entry_hash),
+        tree_size: tree_size as u64,
+        root_hash,
+        proof,
+    })
+}
+
 #[derive(Deserialize)]
 struct PriorTreeHead {
     log_id: String,
@@ -930,13 +1672,27 @@ struct PriorTreeHead {
     witness_signatures: Vec<EventSignature>,
 }
 
+#[derive(Clone, Copy)]
+struct PriorTreeHeadContext<'a> {
+    log_id: &'a str,
+    current_size: u64,
+    current_root: Hash256,
+    v3: bool,
+}
+
 fn check_prior_tree_head(
-    archive: &Archive,
+    context: &PriorTreeHeadContext<'_>,
     entry_hashes: &[Hash256],
     value: &serde_json::Value,
     keyring: &Keyring,
     min_witnesses: usize,
 ) -> (Option<ConsistencyReport>, Vec<Issue>) {
+    let PriorTreeHeadContext {
+        log_id,
+        current_size,
+        current_root,
+        v3,
+    } = *context;
     let mut issues: Vec<Issue> = Vec::new();
     let prior: PriorTreeHead = match serde_json::from_value(value.clone()) {
         Ok(prior) => prior,
@@ -950,18 +1706,16 @@ fn check_prior_tree_head(
             )
         }
     };
-    if prior.log_id.trim().is_empty() || prior.log_id != archive.log_id {
+    if prior.log_id.trim().is_empty() || prior.log_id != log_id {
         return (
             None,
             vec![Issue::Fail(serde_json::json!({
                 "error_code": "prior_tree_head_log_mismatch",
-                "expected_log_id": archive.log_id,
+                "expected_log_id": log_id,
                 "declared_log_id": prior.log_id,
             }))],
         );
     }
-    let current_size = archive.entries.len() as u64;
-    let current_root = archive.tree_head.root_hash;
     if prior.tree_size == 0 {
         return (
             None,
@@ -1017,13 +1771,23 @@ fn check_prior_tree_head(
                     )
                 });
             }
-            Some(key) => match verify_tree_head_signature(
-                key,
-                &prior.log_id,
-                prior.tree_size,
-                prior.root_hash,
-                sig,
-            ) {
+            Some(key) => match if v3 {
+                verify_tree_head_signature_v3(
+                    key,
+                    &prior.log_id,
+                    prior.tree_size,
+                    prior.root_hash,
+                    sig,
+                )
+            } else {
+                verify_tree_head_signature(
+                    key,
+                    &prior.log_id,
+                    prior.tree_size,
+                    prior.root_hash,
+                    sig,
+                )
+            } {
                 Ok(()) => {
                     verified_sigs += 1;
                     distinct.insert(sig.signer.as_str().to_string());
@@ -1144,6 +1908,22 @@ pub fn verify_archive_with_evidence(
     if report.status != ArchiveStatus::Pass {
         return report;
     }
+    if archive_value
+        .get("schema")
+        .and_then(|v| v.as_str())
+        .is_some_and(|schema| {
+            schema == ARCHIVE_SCHEMA_V3
+                || (schema == ARCHIVE_SCHEMA_V2 && archive_has_v3_heads(archive_value))
+        })
+    {
+        return verify_archive_with_evidence_v3(
+            archive_value,
+            checkpoint_value,
+            prior_tree_head_value,
+            keyring,
+            min_witnesses,
+        );
+    }
     let archive: Archive = match serde_json::from_value(archive_value.clone()) {
         Ok(archive) => archive,
         Err(e) => {
@@ -1168,8 +1948,72 @@ pub fn verify_archive_with_evidence(
         }
     }
     if let Some(prior) = prior_tree_head_value {
-        let (consistency, prior_issues) =
-            check_prior_tree_head(&archive, &entry_hashes, prior, keyring, min_witnesses);
+        let (consistency, prior_issues) = check_prior_tree_head(
+            &PriorTreeHeadContext {
+                log_id: &archive.log_id,
+                current_size: archive.entries.len() as u64,
+                current_root: archive.tree_head.root_hash,
+                v3: false,
+            },
+            &entry_hashes,
+            prior,
+            keyring,
+            min_witnesses,
+        );
+        report.consistency = consistency;
+        issues.extend(prior_issues);
+    }
+    apply_issues(&mut report, issues);
+    report
+}
+
+/// Full external-evidence verification for the V2-image archive. The base
+/// archive verifier has already run, so this only checks optional checkpoint
+/// inclusion and append-only consistency using V3 domains.
+fn verify_archive_with_evidence_v3(
+    archive_value: &serde_json::Value,
+    checkpoint_value: Option<&serde_json::Value>,
+    prior_tree_head_value: Option<&serde_json::Value>,
+    keyring: &Keyring,
+    min_witnesses: usize,
+) -> ArchiveReport {
+    let min_witnesses = min_witnesses.max(1);
+    let mut report = verify_archive_value(archive_value, keyring, min_witnesses);
+    if report.status != ArchiveStatus::Pass {
+        return report;
+    }
+    let archive: ArchiveV3 = match serde_json::from_value(archive_value.clone()) {
+        Ok(archive) => archive,
+        Err(e) => {
+            report.status = ArchiveStatus::Fail;
+            report.first_divergence = Some(serde_json::json!({
+                "error_code": "invalid_archive",
+                "detail": e.to_string(),
+            }));
+            return report;
+        }
+    };
+    let entry_hashes = archive.entry_hashes();
+    let mut issues: Vec<Issue> = Vec::new();
+    if let Some(checkpoint) = checkpoint_value {
+        match check_checkpoint_inclusion_v3(&archive, &entry_hashes, checkpoint) {
+            Ok(inclusion) => report.checkpoint_inclusion = Some(inclusion),
+            Err(issue) => issues.push(issue),
+        }
+    }
+    if let Some(prior) = prior_tree_head_value {
+        let (consistency, prior_issues) = check_prior_tree_head(
+            &PriorTreeHeadContext {
+                log_id: &archive.log_id,
+                current_size: archive.entries.len() as u64,
+                current_root: archive.tree_head.root_hash,
+                v3: true,
+            },
+            &entry_hashes,
+            prior,
+            keyring,
+            min_witnesses,
+        );
         report.consistency = consistency;
         issues.extend(prior_issues);
     }
@@ -1595,6 +2439,153 @@ mod tests {
         assert_eq!(
             report.first_divergence.unwrap()["error_code"],
             "prior_tree_head_log_mismatch"
+        );
+    }
+
+    fn v3_heads(seed: u8) -> Vec<CheckpointHeadV3> {
+        vec![
+            CheckpointHeadV3 {
+                tenant: "tenant-a".into(),
+                stream_id: "task:shared".into(),
+                stream_version: 1,
+                head_hash: Hash256::from_bytes([seed; 32]),
+            },
+            CheckpointHeadV3 {
+                tenant: "tenant-b".into(),
+                stream_id: "task:shared".into(),
+                stream_version: 1,
+                head_hash: Hash256::from_bytes([seed + 1; 32]),
+            },
+        ]
+    }
+
+    fn build_v3_archive() -> ArchiveV3 {
+        let heads = v3_heads(1);
+        let digest = checkpoint_digest_v3(&heads).unwrap();
+        let sigs = vec![agentrsi_evolution::sign_checkpoint_v3(
+            "cp-v3",
+            digest,
+            &key(11),
+            ActorId::from_verified(WITNESS_A),
+            1,
+        )];
+        let mut draft = ArchiveDraftV3::new(LOG_ID).unwrap();
+        draft.append("cp-v3", heads, sigs).unwrap();
+        let root = draft.root().unwrap();
+        let size = draft.entries().len() as u64;
+        let tree_sigs = vec![sign_tree_head_v3(
+            LOG_ID,
+            size,
+            root,
+            &key(11),
+            ActorId::from_verified(WITNESS_A),
+            1,
+        )];
+        draft.seal(tree_sigs).unwrap()
+    }
+
+    #[test]
+    fn v3_archive_is_tenant_bound_and_order_independent() {
+        let ring = keyring(&[(WITNESS_A, 11)]);
+        let archive = build_v3_archive();
+        let value = serde_json::to_value(&archive).unwrap();
+        let report = verify_archive_value(&value, &ring, 1);
+        assert_eq!(report.status, ArchiveStatus::Pass, "{report:?}");
+
+        // Reordering V3 heads leaves the canonical digest unchanged, so the
+        // same signed entry and inclusion proof remain valid.
+        let mut reordered = value.clone();
+        reordered["entries"][0]["stream_heads"]
+            .as_array_mut()
+            .unwrap()
+            .reverse();
+        let report = verify_archive_value(&reordered, &ring, 1);
+        assert_eq!(report.status, ArchiveStatus::Pass, "{report:?}");
+
+        // The same stream id/version under tenant A and B cannot collapse:
+        // changing only a tenant field invalidates the entry digest and the
+        // previous signed commitment.
+        let mut changed = value.clone();
+        changed["entries"][0]["stream_heads"][0]["tenant"] = serde_json::json!("tenant-c");
+        let report = verify_archive_value(&changed, &ring, 1);
+        assert_eq!(report.status, ArchiveStatus::Fail);
+        assert_eq!(
+            report.first_divergence.unwrap()["error_code"],
+            "entry_checkpoint_digest_mismatch"
+        );
+
+        // A signed checkpoint and its inclusion proof for tenant A do not
+        // verify when the tenant is changed.
+        let heads = v3_heads(1);
+        let digest = checkpoint_digest_v3(&heads).unwrap();
+        let signatures = vec![agentrsi_evolution::sign_checkpoint_v3(
+            "cp-v3",
+            digest,
+            &key(11),
+            ActorId::from_verified(WITNESS_A),
+            1,
+        )];
+        let checkpoint = serde_json::json!({
+            "checkpoint_version": 3,
+            "checkpoint_id": "cp-v3",
+            "stream_heads": heads,
+            "digest": digest.to_hex(),
+            "witness_signatures": signatures,
+        });
+        let report = verify_archive_with_evidence(&value, Some(&checkpoint), None, &ring, 1);
+        assert_eq!(report.status, ArchiveStatus::Pass, "{report:?}");
+        assert!(report.checkpoint_inclusion.unwrap().verified);
+        let mut changed_checkpoint = checkpoint.clone();
+        changed_checkpoint["stream_heads"][0]["tenant"] = serde_json::json!("tenant-z");
+        let report =
+            verify_archive_with_evidence(&value, Some(&changed_checkpoint), None, &ring, 1);
+        assert_eq!(report.status, ArchiveStatus::Fail);
+        assert_eq!(
+            report.first_divergence.unwrap()["error_code"],
+            "invalid_checkpoint_digest"
+        );
+    }
+
+    #[test]
+    fn legacy_v2_archive_with_ambiguous_tenant_identity_is_unsupported() {
+        let heads = vec![
+            (
+                "task:shared".to_string(),
+                1u64,
+                Hash256::from_bytes([1; 32]),
+            ),
+            (
+                "task:shared".to_string(),
+                1u64,
+                Hash256::from_bytes([2; 32]),
+            ),
+        ];
+        let digest = checkpoint_digest(&heads).unwrap();
+        let sigs = vec![sign_checkpoint(
+            "cp-legacy",
+            digest,
+            &key(11),
+            ActorId::from_verified(WITNESS_A),
+            1,
+        )];
+        let mut draft = ArchiveDraft::new(LOG_ID).unwrap();
+        draft.append("cp-legacy", heads, sigs).unwrap();
+        let root = draft.root().unwrap();
+        let tree_sigs = vec![sign_tree_head(
+            LOG_ID,
+            1,
+            root,
+            &key(11),
+            ActorId::from_verified(WITNESS_A),
+            1,
+        )];
+        let archive = draft.seal(tree_sigs).unwrap();
+        let ring = keyring(&[(WITNESS_A, 11)]);
+        let report = verify_archive_value(&serde_json::to_value(&archive).unwrap(), &ring, 1);
+        assert_eq!(report.status, ArchiveStatus::Unsupported);
+        assert_eq!(
+            report.first_divergence.unwrap()["error_code"],
+            "ambiguous_tenant_identity"
         );
     }
 }

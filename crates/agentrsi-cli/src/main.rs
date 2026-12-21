@@ -5,13 +5,16 @@
 //! target stream, missing/invalid snapshot, missing snapshot head and empty
 //! replay streams exit non-zero and never report `pass` / `consistent: true`.
 
+use std::collections::BTreeSet;
 use std::io::{self, Read};
 
 use agentrsi_audit::{
     verify_jsonl, verify_stream, AuditMode, AuditReport, AuditStatus, Keyring, VerifyOptions,
 };
 use agentrsi_evolution::{
-    checkpoint_digest, verify_checkpoint_signature, verify_snapshot_signature, EvolutionError,
+    checkpoint_digest, checkpoint_digest_v3, parse_checkpoint_heads_v3,
+    verify_checkpoint_signature, verify_checkpoint_signature_v3, verify_snapshot_signature,
+    verify_snapshot_signature_v3, EvolutionError,
 };
 use agentrsi_transparency::{verify_archive_with_evidence, ArchiveStatus};
 use agentrsi_types::{
@@ -25,9 +28,9 @@ fn usage() {
         "agentrsi <command> [args]\n\
          commands:\n\
            audit verify --store <path> [--policy <file>] [--keyring <file>] [--mode full|hash_only] [--tenant <id>]\n\
-           audit replay --stream <id> [--policy <file>] [--keyring <file>] [--mode full|hash_only]   replay JSONL from stdin\n\
-           audit explain --event <id>                              explain one event from JSONL\n\
-           audit export-proof --stream <id>                        export Merkle proof inputs from JSONL\n\
+           audit replay --stream <id> [--tenant <id>] [--policy <file>] [--keyring <file>] [--mode full|hash_only]   replay JSONL from stdin\n\
+           audit explain --event <id> [--tenant <id>] [--stream <id>]   explain one event from JSONL\n\
+           audit export-proof --stream <id> [--tenant <id>]        export Merkle proof inputs from JSONL\n\
            audit diff --stream <id> --snapshot <file> [--policy <file>] [--keyring <file>] [--mode full|hash_only] [--tenant <id>]\n\
            (full mode requires snapshot stream_id/stream_version/head_hash and a\n\
             provenance signature verifiable with --keyring)\n\
@@ -112,18 +115,48 @@ fn parse_envelopes(input: &str) -> CliResult<Vec<EventEnvelope>> {
     Ok(out)
 }
 
-fn stream_events(envelopes: Vec<EventEnvelope>, stream: &str) -> CliResult<Vec<EventEnvelope>> {
+/// Select one `(tenant, stream_id)` stream from JSONL. A bare `--stream` is
+/// accepted only when exactly one tenant owns that stream in the input;
+/// otherwise the selection is ambiguous and fails closed.
+fn stream_events(
+    envelopes: Vec<EventEnvelope>,
+    stream: &str,
+    tenant: Option<&TenantId>,
+) -> CliResult<(String, Vec<EventEnvelope>)> {
     if stream.trim().is_empty() {
         return Err("--stream is required".into());
     }
-    let selected: Vec<EventEnvelope> = envelopes
+    let matching: Vec<EventEnvelope> = envelopes
         .into_iter()
         .filter(|e| e.content.stream_id.as_str() == stream)
         .collect();
+    let tenants: BTreeSet<String> = matching
+        .iter()
+        .filter(|e| tenant.is_none_or(|t| e.content.tenant == *t))
+        .map(|e| e.content.tenant.as_str().to_string())
+        .collect();
+    let selected: Vec<EventEnvelope> = matching
+        .iter()
+        .filter(|e| tenant.is_none_or(|t| e.content.tenant == *t))
+        .cloned()
+        .collect();
     if selected.is_empty() {
-        return Err(format!("stream {stream} not found in input"));
+        return match tenant {
+            Some(tenant) => Err(format!("stream {stream} not found for tenant {tenant}")),
+            None => Err(format!("stream {stream} not found in input")),
+        };
     }
-    Ok(selected)
+    if tenant.is_none() && tenants.len() > 1 {
+        return Err(format!(
+            "ambiguous stream {stream}: present for tenants {}; pass --tenant",
+            tenants.into_iter().collect::<Vec<_>>().join(", ")
+        ));
+    }
+    let selected_tenant = tenant
+        .map(|t| t.as_str().to_string())
+        .or_else(|| tenants.into_iter().next())
+        .ok_or_else(|| format!("stream {stream} has no tenant identity"))?;
+    Ok((selected_tenant, selected))
 }
 
 fn run(args: &[String]) -> CliResult<()> {
@@ -160,8 +193,8 @@ fn run(args: &[String]) -> CliResult<()> {
             // streams in the same input passed.
             if let Some(report) = reports.iter().find(|r| r.status != AuditStatus::Pass) {
                 let message = format!(
-                    "audit did not pass: stream {} status {:?}",
-                    report.stream_id, report.status
+                    "audit did not pass: tenant {} stream {} status {:?}",
+                    report.tenant, report.stream_id, report.status
                 );
                 let failed: Vec<AuditReport> = reports
                     .into_iter()
@@ -176,7 +209,10 @@ fn run(args: &[String]) -> CliResult<()> {
         ("audit", "replay") => {
             let stream = value_of(args, "--stream")
                 .ok_or_else(|| "--stream <id> is required".to_string())?;
-            let envelopes = stream_events(parse_envelopes(&read_stdin())?, &stream)?;
+            let tenant = load_tenant(args)?;
+            let (selected_tenant, envelopes) =
+                stream_events(parse_envelopes(&read_stdin())?, &stream, tenant.as_ref())?;
+            let tenant_id = TenantId::from_verified(selected_tenant.clone());
             let from = envelopes
                 .iter()
                 .map(|e| e.content.stream_version)
@@ -186,13 +222,12 @@ fn run(args: &[String]) -> CliResult<()> {
             let keyring = load_keyring(args)?;
             let mode = load_mode(args)?;
             let policy = load_policy(args)?;
-            let tenant = load_tenant(args)?;
             let options = VerifyOptions {
                 from,
                 to,
                 keyring: &keyring,
                 policy: policy.as_ref(),
-                tenant: tenant.as_ref(),
+                tenant: Some(&tenant_id),
                 mode,
             };
             let stream_id = StreamId::from_verified(&stream);
@@ -201,7 +236,7 @@ fn run(args: &[String]) -> CliResult<()> {
             print_reports(std::slice::from_ref(&report));
             if report.status != AuditStatus::Pass {
                 return Err(format!(
-                    "replay did not pass: stream {stream} status {:?}",
+                    "replay did not pass: tenant {selected_tenant} stream {stream} status {:?}",
                     report.status
                 ));
             }
@@ -211,27 +246,54 @@ fn run(args: &[String]) -> CliResult<()> {
             let event_id =
                 value_of(args, "--event").ok_or_else(|| "--event <id> is required".to_string())?;
             let envelopes = parse_envelopes(&read_stdin())?;
-            match envelopes
+            let tenant = load_tenant(args)?;
+            let stream_filter = value_of(args, "--stream");
+            let matches: Vec<&EventEnvelope> = envelopes
                 .iter()
-                .find(|e| e.content.event_id.as_str() == event_id)
-            {
-                Some(event) => {
+                .filter(|e| e.content.event_id.as_str() == event_id)
+                .filter(|e| tenant.as_ref().is_none_or(|t| e.content.tenant == *t))
+                .filter(|e| {
+                    stream_filter
+                        .as_deref()
+                        .is_none_or(|stream| e.content.stream_id.as_str() == stream)
+                })
+                .collect();
+            match matches.as_slice() {
+                [event] => {
                     let json = serde_json::to_string_pretty(event)
                         .map_err(|e| format!("encode error: {e}"))?;
                     println!("{json}");
                     Ok(())
                 }
-                None => Err(format!("event {event_id} not found")),
+                [] => Err(format!("event {event_id} not found")),
+                _ => {
+                    let locations: Vec<String> = matches
+                        .iter()
+                        .map(|e| {
+                            format!("tenant={} stream={}", e.content.tenant, e.content.stream_id)
+                        })
+                        .collect();
+                    Err(format!(
+                        "ambiguous event {event_id}: {} matches ({locations:?}); pass --tenant and/or --stream",
+                        matches.len()
+                    ))
+                }
             }
         }
         ("audit", "export-proof") => {
             let stream = value_of(args, "--stream")
                 .ok_or_else(|| "--stream <id> is required".to_string())?;
-            let envelopes = stream_events(parse_envelopes(&read_stdin())?, &stream)?;
+            let tenant = load_tenant(args)?;
+            let (selected_tenant, envelopes) =
+                stream_events(parse_envelopes(&read_stdin())?, &stream, tenant.as_ref())?;
             let hashes: Vec<String> = envelopes.iter().map(|e| e.hash.to_hex()).collect();
             println!(
                 "{}",
-                serde_json::json!({ "stream": stream, "event_hashes": hashes })
+                serde_json::json!({
+                    "tenant": selected_tenant,
+                    "stream": stream,
+                    "event_hashes": hashes
+                })
             );
             Ok(())
         }
@@ -240,7 +302,10 @@ fn run(args: &[String]) -> CliResult<()> {
                 .ok_or_else(|| "--stream <id> is required".to_string())?;
             let snapshot_path = value_of(args, "--snapshot")
                 .ok_or_else(|| "--snapshot <file> is required".to_string())?;
-            let envelopes = stream_events(parse_envelopes(&read_stdin())?, &stream)?;
+            let tenant = load_tenant(args)?;
+            let (selected_tenant, envelopes) =
+                stream_events(parse_envelopes(&read_stdin())?, &stream, tenant.as_ref())?;
+            let tenant_id = TenantId::from_verified(selected_tenant.clone());
             let snapshot_text = read_file(&snapshot_path, "snapshot")?;
             let snapshot: serde_json::Value = serde_json::from_str(&snapshot_text)
                 .map_err(|e| format!("invalid snapshot JSON {snapshot_path}: {e}"))?;
@@ -263,6 +328,10 @@ fn run(args: &[String]) -> CliResult<()> {
                 .and_then(|v| v.as_str())
                 .map(str::to_owned);
             let snapshot_version = snapshot.get("stream_version").and_then(|v| v.as_u64());
+            let snapshot_tenant = snapshot
+                .get("tenant")
+                .and_then(|v| v.as_str())
+                .map(str::to_owned);
 
             // Real replay verification (L1 order/chain, L2 hashes, L5 policy,
             // L3 signatures, L4 stream versions + independent semantic fold)
@@ -270,7 +339,6 @@ fn run(args: &[String]) -> CliResult<()> {
             let keyring = load_keyring(args)?;
             let mode = load_mode(args)?;
             let policy = load_policy(args)?;
-            let tenant = load_tenant(args)?;
             let stream_id =
                 StreamId::new(&stream).map_err(|e| format!("invalid --stream {stream}: {e}"))?;
             let to = envelopes.iter().map(|e| e.content.stream_version).max();
@@ -279,7 +347,7 @@ fn run(args: &[String]) -> CliResult<()> {
                 to,
                 keyring: &keyring,
                 policy: policy.as_ref(),
-                tenant: tenant.as_ref(),
+                tenant: Some(&tenant_id),
                 mode,
             };
             let report = verify_stream(&stream_id, &envelopes, &options)
@@ -298,8 +366,20 @@ fn run(args: &[String]) -> CliResult<()> {
             let mut metadata_error: Option<serde_json::Value> = None;
             match (&snapshot_stream, snapshot_version) {
                 (Some(sid), Some(version)) => {
-                    if sid != &stream {
+                    if snapshot_tenant
+                        .as_deref()
+                        .is_some_and(|declared| declared != selected_tenant)
+                    {
                         metadata_error = Some(serde_json::json!({
+                            "tenant": selected_tenant,
+                            "stream": stream,
+                            "error_code": "snapshot_tenant_mismatch",
+                            "expected_tenant": selected_tenant,
+                            "snapshot_tenant": snapshot_tenant,
+                        }));
+                    } else if sid != &stream {
+                        metadata_error = Some(serde_json::json!({
+                            "tenant": selected_tenant,
                             "stream": stream,
                             "error_code": "snapshot_stream_mismatch",
                             "expected_stream": stream,
@@ -307,6 +387,7 @@ fn run(args: &[String]) -> CliResult<()> {
                         }));
                     } else if version != replay_version.0 {
                         metadata_error = Some(serde_json::json!({
+                            "tenant": selected_tenant,
                             "stream": stream,
                             "error_code": "snapshot_version_mismatch",
                             "expected_version": replay_version.0,
@@ -317,6 +398,7 @@ fn run(args: &[String]) -> CliResult<()> {
                 _ => {
                     if mode == AuditMode::Full {
                         metadata_error = Some(serde_json::json!({
+                            "tenant": selected_tenant,
                             "stream": stream,
                             "error_code": "snapshot_metadata_missing",
                             "detail": "full mode requires snapshot stream_id and stream_version",
@@ -376,13 +458,24 @@ fn run(args: &[String]) -> CliResult<()> {
                                         }));
                                     }
                                     Some(key) => {
-                                        match verify_snapshot_signature(
-                                            key,
-                                            &expected_stream,
-                                            expected_version,
-                                            snapshot_head_hash,
-                                            &signature,
-                                        ) {
+                                        let verification = match snapshot_tenant.as_deref() {
+                                            Some(declared_tenant) => verify_snapshot_signature_v3(
+                                                key,
+                                                declared_tenant,
+                                                &expected_stream,
+                                                expected_version,
+                                                snapshot_head_hash,
+                                                &signature,
+                                            ),
+                                            None => verify_snapshot_signature(
+                                                key,
+                                                &expected_stream,
+                                                expected_version,
+                                                snapshot_head_hash,
+                                                &signature,
+                                            ),
+                                        };
+                                        match verification {
                                             Ok(()) => {
                                                 snapshot_authentic = metadata_error.is_none();
                                             }
@@ -408,6 +501,7 @@ fn run(args: &[String]) -> CliResult<()> {
             let consistent =
                 verified && metadata_error.is_none() && provenance_error.is_none() && head_matches;
             let mut output = serde_json::json!({
+                "tenant": selected_tenant,
                 "stream": stream,
                 "replay_head": replay_head_hex,
                 "snapshot_head": snapshot_head,
@@ -556,6 +650,48 @@ fn verify_archive(args: &[String]) -> CliResult<()> {
     Ok(())
 }
 
+fn checkpoint_version(checkpoint: &serde_json::Value) -> CliResult<u64> {
+    let parse = |value: &serde_json::Value| -> Option<u64> {
+        value.as_u64().or_else(|| {
+            value
+                .as_str()
+                .and_then(|s| s.trim_start_matches('v').parse().ok())
+        })
+    };
+    for key in ["checkpoint_version", "version"] {
+        if let Some(value) = checkpoint.get(key) {
+            return match parse(value) {
+                Some(2) => Ok(2),
+                Some(3) => Ok(3),
+                _ => Err(format!(
+                    "invalid or unsupported checkpoint {key} in checkpoint"
+                )),
+            };
+        }
+    }
+    if let Some(schema) = checkpoint.get("schema").and_then(|v| v.as_str()) {
+        if schema == "agentrsi.checkpoint.v3" {
+            return Ok(3);
+        }
+        if schema == "agentrsi.checkpoint.v2" {
+            return Ok(2);
+        }
+        return Err(format!("unsupported checkpoint schema {schema}"));
+    }
+    // Unmarked checkpoints with object stream heads (or 4-element
+    // `[tenant, stream_id, version, head_hash]` tuples) are V3; the legacy V2
+    // form is an array of 3-element tuples.
+    let v3_heads = checkpoint
+        .get("stream_heads")
+        .and_then(|v| v.as_array())
+        .is_some_and(|heads| {
+            heads.iter().any(|head| {
+                head.is_object() || head.as_array().is_some_and(|parts| parts.len() == 4)
+            })
+        });
+    Ok(if v3_heads { 3 } else { 2 })
+}
+
 fn verify_checkpoint(checkpoint: &serde_json::Value, keyring: &Keyring) -> CliResult<()> {
     let checkpoint_id = checkpoint
         .get("checkpoint_id")
@@ -568,14 +704,46 @@ fn verify_checkpoint(checkpoint: &serde_json::Value, keyring: &Keyring) -> CliRe
         .get("stream_heads")
         .cloned()
         .ok_or_else(|| "invalid checkpoint: missing stream_heads".to_string())?;
-    let heads: Vec<(String, u64, Hash256)> = serde_json::from_value(heads_value)
-        .map_err(|e| format!("invalid checkpoint: bad stream_heads: {e}"))?;
-    if heads.is_empty() {
-        return Err("invalid checkpoint: empty stream_heads".into());
-    }
-
-    let computed = checkpoint_digest(&heads)
-        .map_err(|e| format!("invalid checkpoint: cannot compute digest: {e}"))?;
+    let version = checkpoint_version(checkpoint)?;
+    let computed = if version == 3 {
+        let heads = parse_checkpoint_heads_v3(&heads_value)
+            .map_err(|e| format!("invalid checkpoint: bad stream_heads: {e}"))?;
+        if heads.is_empty() {
+            return Err("invalid checkpoint: empty stream_heads".into());
+        }
+        checkpoint_digest_v3(&heads)
+            .map_err(|e| format!("invalid checkpoint: cannot compute digest: {e}"))?
+    } else {
+        let heads: Vec<(String, u64, Hash256)> = serde_json::from_value(heads_value)
+            .map_err(|e| format!("invalid checkpoint: bad stream_heads: {e}"))?;
+        if heads.is_empty() {
+            return Err("invalid checkpoint: empty stream_heads".into());
+        }
+        // A legacy V2 checkpoint cannot distinguish two tenants that reuse a
+        // stream id. Fail closed instead of guessing which head is which.
+        let mut seen_streams: BTreeSet<&str> = BTreeSet::new();
+        if heads
+            .iter()
+            .any(|(id, _, _)| !seen_streams.insert(id.as_str()))
+        {
+            let output = serde_json::json!({
+                "checkpoint_id": checkpoint_id,
+                "checkpoint_version": 2,
+                "status": "unsupported",
+                "first_divergence": {
+                    "error_code": "ambiguous_tenant_identity",
+                    "detail": "legacy V2 stream_heads repeat a stream_id without tenant identity",
+                }
+            });
+            println!("{output}");
+            return Err(
+                "checkpoint verification did not pass: unsupported (ambiguous_tenant_identity)"
+                    .into(),
+            );
+        }
+        checkpoint_digest(&heads)
+            .map_err(|e| format!("invalid checkpoint: cannot compute digest: {e}"))?
+    };
     let declared_text = checkpoint
         .get("digest")
         .and_then(|v| v.as_str())
@@ -655,7 +823,12 @@ fn verify_checkpoint(checkpoint: &serde_json::Value, keyring: &Keyring) -> CliRe
                 }
             }
             Some(key) => {
-                match verify_checkpoint_signature(key, &checkpoint_id, computed, &signature) {
+                let verification = if version == 3 {
+                    verify_checkpoint_signature_v3(key, &checkpoint_id, computed, &signature)
+                } else {
+                    verify_checkpoint_signature(key, &checkpoint_id, computed, &signature)
+                };
+                match verification {
                     Ok(()) => verified += 1,
                     Err(EvolutionError::Approval(_)) => {
                         status = "fail";
@@ -708,6 +881,7 @@ fn verify_checkpoint(checkpoint: &serde_json::Value, keyring: &Keyring) -> CliRe
 
     let mut output = serde_json::json!({
         "checkpoint_id": checkpoint_id,
+        "checkpoint_version": version,
         "status": status,
         "computed_digest": computed.to_hex(),
         "declared_digest": declared.to_hex(),

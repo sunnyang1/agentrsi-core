@@ -4,7 +4,7 @@
 //! missing_evidence / unsupported and explicitly records the audit mode
 //! (`full` vs legacy `hash_only`). See ADR-011 §4.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use agentrsi_crypto::{verify_event_hash, verify_event_signature};
 use agentrsi_engine::check_stream_versions;
@@ -28,6 +28,13 @@ pub enum AuditError {
     InvalidKey(String),
     #[error("invalid audit mode: {0}")]
     InvalidMode(String),
+    #[error(
+        "ambiguous tenant for stream {stream_id}: candidates {tenants:?}; select one explicitly"
+    )]
+    AmbiguousTenant {
+        stream_id: String,
+        tenants: Vec<String>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -177,6 +184,9 @@ pub struct FirstDivergence {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AuditReport {
+    /// Tenant of the verified `(tenant, stream_id)` stream identity. Empty
+    /// only for malformed input that could not be decoded as an envelope.
+    pub tenant: String,
     pub stream_id: String,
     pub verified_range: (StreamVersion, StreamVersion),
     pub event_count: usize,
@@ -253,12 +263,44 @@ pub fn verify_stream(
     events: &[EventEnvelope],
     options: &VerifyOptions<'_>,
 ) -> Result<AuditReport, AuditError> {
+    // Stream identity is the composite `(tenant, stream_id)`. Never fold two
+    // tenants' events with the same stream id into one verification pass: if
+    // the caller did not select a tenant and the input is ambiguous, fail
+    // closed instead of silently picking the first tenant.
+    let mut stream_tenants: BTreeSet<TenantId> = BTreeSet::new();
+    for event in events.iter().filter(|e| e.content.stream_id == *stream_id) {
+        stream_tenants.insert(event.content.tenant.clone());
+    }
+    let selected_tenant: Option<TenantId> = match options.tenant {
+        Some(tenant) => Some(tenant.clone()),
+        None => match stream_tenants.len() {
+            0 => None,
+            1 => stream_tenants.iter().next().cloned(),
+            _ => {
+                return Err(AuditError::AmbiguousTenant {
+                    stream_id: stream_id.to_string(),
+                    tenants: stream_tenants
+                        .iter()
+                        .map(|tenant| tenant.as_str().to_string())
+                        .collect(),
+                })
+            }
+        },
+    };
+    let tenant_report = selected_tenant
+        .as_ref()
+        .map(|tenant| tenant.as_str().to_string())
+        .unwrap_or_default();
     let selected: Vec<&EventEnvelope> = events
         .iter()
         .filter(|e| e.content.stream_id == *stream_id)
         .filter(|e| e.content.stream_version >= options.from)
         .filter(|e| options.to.is_none_or(|to| e.content.stream_version <= to))
-        .filter(|e| options.tenant.is_none_or(|t| e.content.tenant == *t))
+        .filter(|e| {
+            selected_tenant
+                .as_ref()
+                .is_none_or(|t| e.content.tenant == *t)
+        })
         .collect();
 
     // `from == ZERO` means "from the beginning of the stream"; the first
@@ -272,6 +314,7 @@ pub fn verify_stream(
         options.from
     };
     let mut report = AuditReport {
+        tenant: tenant_report,
         stream_id: stream_id.to_string(),
         verified_range: (
             effective_from,
@@ -557,14 +600,15 @@ fn set_failure(
     });
 }
 
-/// Verify a JSONL export. Events are grouped by stream and each stream is
-/// verified as one sequence. Undecodable lines are reported as unsupported,
+/// Verify a JSONL export. Events are grouped by the complete stream identity
+/// `(tenant, stream_id)` and each stream is verified as one sequence. Reports
+/// carry the tenant explicitly. Undecodable lines are reported as unsupported,
 /// never silently skipped.
 pub fn verify_jsonl(
     lines: &[String],
     options: &VerifyOptions<'_>,
 ) -> Result<Vec<AuditReport>, AuditError> {
-    let mut groups: BTreeMap<String, (StreamId, Vec<EventEnvelope>)> = BTreeMap::new();
+    let mut groups: BTreeMap<(TenantId, StreamId), Vec<EventEnvelope>> = BTreeMap::new();
     let mut unsupported = Vec::new();
     for line in lines {
         if line.trim().is_empty() {
@@ -572,14 +616,20 @@ pub fn verify_jsonl(
         }
         match serde_json::from_str::<EventEnvelope>(line) {
             Ok(envelope) => {
-                let key = envelope.content.stream_id.as_str().to_string();
-                groups
-                    .entry(key)
-                    .or_insert_with(|| (envelope.content.stream_id.clone(), Vec::new()))
-                    .1
-                    .push(envelope);
+                if options
+                    .tenant
+                    .is_some_and(|tenant| envelope.content.tenant != *tenant)
+                {
+                    continue;
+                }
+                let key = (
+                    envelope.content.tenant.clone(),
+                    envelope.content.stream_id.clone(),
+                );
+                groups.entry(key).or_default().push(envelope);
             }
             Err(_) => unsupported.push(AuditReport {
+                tenant: String::new(),
                 stream_id: String::new(),
                 verified_range: (StreamVersion::ZERO, StreamVersion::ZERO),
                 event_count: 0,
@@ -604,7 +654,7 @@ pub fn verify_jsonl(
         }
     }
     let mut reports = Vec::with_capacity(groups.len() + unsupported.len());
-    for (_, (stream_id, envelopes)) in groups {
+    for ((tenant, stream_id), envelopes) in groups {
         let from = if options.from == StreamVersion::ZERO {
             envelopes
                 .iter()
@@ -622,7 +672,7 @@ pub fn verify_jsonl(
             to,
             keyring: options.keyring,
             policy: options.policy,
-            tenant: options.tenant,
+            tenant: Some(&tenant),
             mode: options.mode,
         };
         reports.push(verify_stream(&stream_id, &envelopes, &group_options)?);
@@ -758,6 +808,66 @@ mod tests {
         assert_eq!(legacy[0].mode, AuditMode::HashOnly);
         let full = verify_jsonl(&unsigned, &options(&no_keys, AuditMode::Full)).unwrap();
         assert_eq!(full[0].status, AuditStatus::MissingEvidence);
+    }
+
+    fn rehome_tenant(event: EventEnvelope, tenant: &str, event_id: &str) -> EventEnvelope {
+        let mut event = event;
+        event.content.tenant = TenantId::from_verified(tenant);
+        event.content.event_id = EventId::from_verified(event_id);
+        event.hash = agentrsi_crypto::event_hash_v2(&event.content).unwrap();
+        event
+    }
+
+    #[test]
+    fn verify_jsonl_groups_same_stream_id_by_tenant_and_reports_tenant() {
+        // Two tenants reuse the same stream id, version and even event id.
+        // The complete stream identity is `(tenant, stream_id)`; neither
+        // verification nor report ordering may mix or collapse them.
+        let tenant_a = rehome_tenant(created(1, None, None, 1), "tenant-a", "evt-shared-1");
+        let tenant_b = rehome_tenant(created(1, None, None, 1), "tenant-b", "evt-shared-1");
+        assert_eq!(tenant_a.content.event_id, tenant_b.content.event_id);
+        assert_ne!(tenant_a.hash, tenant_b.hash);
+        let stream = StreamId::task("t1");
+        let lines_a = serde_json::to_string(&tenant_a).unwrap();
+        let lines_b = serde_json::to_string(&tenant_b).unwrap();
+        let ring = Keyring::new();
+
+        for input in [
+            vec![lines_a.clone(), lines_b.clone()],
+            vec![lines_b.clone(), lines_a.clone()],
+        ] {
+            let reports = verify_jsonl(&input, &options(&ring, AuditMode::HashOnly)).unwrap();
+            assert_eq!(reports.len(), 2);
+            assert_eq!(reports[0].tenant, "tenant-a");
+            assert_eq!(reports[0].stream_id, stream.to_string());
+            assert_eq!(reports[0].status, AuditStatus::Pass);
+            assert_eq!(reports[0].head_hash, tenant_a.hash);
+            assert_eq!(reports[1].tenant, "tenant-b");
+            assert_eq!(reports[1].stream_id, stream.to_string());
+            assert_eq!(reports[1].status, AuditStatus::Pass);
+            assert_eq!(reports[1].head_hash, tenant_b.hash);
+        }
+
+        // Explicit tenant selection sees only that tenant's stream.
+        let selected_tenant = TenantId::from_verified("tenant-a");
+        let selected = VerifyOptions {
+            tenant: Some(&selected_tenant),
+            ..options(&ring, AuditMode::HashOnly)
+        };
+        let reports = verify_jsonl(std::slice::from_ref(&lines_a), &selected).unwrap();
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].tenant, "tenant-a");
+        assert_eq!(reports[0].head_hash, tenant_a.hash);
+
+        // Direct verification of a mixed input without a tenant selector is
+        // ambiguous and must fail closed rather than pick the first tenant.
+        let err = verify_stream(
+            &stream,
+            &[tenant_a, tenant_b],
+            &options(&ring, AuditMode::HashOnly),
+        )
+        .unwrap_err();
+        assert!(matches!(err, AuditError::AmbiguousTenant { .. }));
     }
 
     #[test]

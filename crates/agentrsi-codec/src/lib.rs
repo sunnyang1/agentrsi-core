@@ -15,9 +15,20 @@ pub const EVENT_DOMAIN_V2: &[u8] = b"AgentRSI/event/v2\0";
 pub const SIGNATURE_DOMAIN_V2: &[u8] = b"AgentRSI/event-signature/v2\0";
 pub const APPROVAL_DOMAIN_V2: &[u8] = b"AgentRSI/approval/v2\0";
 pub const CHECKPOINT_DOMAIN_V2: &[u8] = b"AgentRSI/checkpoint/v2\0";
+/// V3 checkpoint digest and witness-signature domain. The V3 head binds the
+/// full stream identity `(tenant, stream_id, version, head_hash)` so two
+/// tenants with the same stream id can never collapse into the same digest.
+pub const CHECKPOINT_DOMAIN_V3: &[u8] = b"AgentRSI/checkpoint/v3\0";
 pub const SNAPSHOT_DOMAIN_V2: &[u8] = b"AgentRSI/snapshot/v2\0";
+/// V3 snapshot provenance domain, binding tenant alongside stream id,
+/// version and head hash.
+pub const SNAPSHOT_DOMAIN_V3: &[u8] = b"AgentRSI/snapshot/v3\0";
 pub const TRANSPARENCY_ENTRY_DOMAIN_V2: &[u8] = b"AgentRSI/transparency-entry/v2\0";
 pub const TRANSPARENCY_TREE_HEAD_DOMAIN_V2: &[u8] = b"AgentRSI/transparency-tree-head/v2\0";
+/// V2 archive entry and tree-head domains used by archives whose checkpoints
+/// carry V3 tenant-bound stream heads. V1 archives keep the V2 domains above.
+pub const TRANSPARENCY_ENTRY_DOMAIN_V3: &[u8] = b"AgentRSI/transparency-entry/v3\0";
+pub const TRANSPARENCY_TREE_HEAD_DOMAIN_V3: &[u8] = b"AgentRSI/transparency-tree-head/v3\0";
 /// Supply-chain release manifest domain (ADR-015). Distinct from event,
 /// snapshot, checkpoint and transparency domains so no signature is
 /// interchangeable between them.

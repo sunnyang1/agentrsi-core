@@ -188,6 +188,11 @@ fn ar_ten_01_memory_cross_tenant_claim_is_rejected_and_stream_not_shared() {
             .all(|e| e.content.tenant.as_str() == "tenant-b"
                 && e.stream_version() == StreamVersion(1))
     );
+    // The runtime factory derives ids from the stream id only, so both
+    // tenants legitimately produced the same event_id. Storage identity is
+    // the composite (tenant, stream_id); the hashes still differ.
+    assert_eq!(events_a[0].content.event_id, events_b[0].content.event_id);
+    assert_ne!(events_a[0].hash, events_b[0].hash);
     assert!(!events_b
         .iter()
         .any(|e| e.content.payload.event_type() == "task.claimed"));

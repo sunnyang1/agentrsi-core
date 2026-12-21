@@ -98,6 +98,67 @@ fn pg_st_01_read_stream_and_head_semantics() {
 }
 
 #[test]
+fn pg_st_05_same_event_id_is_tenant_scoped() {
+    let db = TestDb::new("st05");
+    let store = db.store();
+    let stream = StreamId::task("pg-same-event-id");
+    let event_a = event_for_tenant(
+        "tenant-a",
+        &stream,
+        1,
+        "cmd-a-create",
+        created_payload("owned by A"),
+        None,
+        "evt-collision-1",
+    );
+    let event_b = event_for_tenant(
+        "tenant-b",
+        &stream,
+        1,
+        "cmd-b-create",
+        created_payload("owned by B"),
+        None,
+        "evt-collision-1",
+    );
+    assert_eq!(event_a.content.event_id, event_b.content.event_id);
+    assert_ne!(event_a.hash, event_b.hash);
+    store
+        .append(accepted_request(
+            &stream,
+            "tenant-a",
+            "planner",
+            "cmd-a-create",
+            0,
+            vec![event_a.clone()],
+        ))
+        .unwrap();
+    let mut req_b = accepted_request(
+        &stream,
+        "tenant-b",
+        "planner",
+        "cmd-b-create",
+        0,
+        vec![event_b.clone()],
+    );
+    req_b.request_hash = Hash256::from_bytes([14; 32]);
+    store.append(req_b).unwrap();
+    assert_eq!(read_all(&store, "tenant-a", &stream), vec![event_a]);
+    assert_eq!(read_all(&store, "tenant-b", &stream), vec![event_b]);
+    assert_ne!(
+        store
+            .head(&tenant("tenant-a"), &stream)
+            .unwrap()
+            .unwrap()
+            .head_hash,
+        store
+            .head(&tenant("tenant-b"), &stream)
+            .unwrap()
+            .unwrap()
+            .head_hash
+    );
+}
+
+#[test]
 fn pg_st_02_invalid_requests_are_rejected_without_partial_state() {
     let db = TestDb::new("st02");
     let store = db.store();

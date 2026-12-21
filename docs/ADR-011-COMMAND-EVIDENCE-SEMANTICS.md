@@ -315,4 +315,54 @@ plus the normal import path asserting equality.
   witness-signed tree heads. Independent witness custody, remote mirroring and
   gossip remain operational controls.
 - Still open (blueprint R5 ongoing): PostgreSQL multi-instance deployment and
-  supply-chain signing/SBOM.
++  supply-chain signing/SBOM.
+
+## 12. P0.4 tenant audit identity boundary (2026-12-21)
+
+Stream identity is the composite `(tenant, stream_id)` across storage, audit,
+CLI selection, snapshots and checkpoints. Event ids may repeat across tenants
+(the runtime factory still derives them from the stream id), so every
+addressing surface uses the composite identity rather than assuming event ids
+are globally unique.
+
+- `AuditReport.tenant` is explicit; `verify_jsonl` groups by
+  `(tenant, stream_id)`. `--tenant` restricts verification to one group;
+  without it each tenant group is verified and reported independently.
+- `audit replay`, `audit diff` and `audit export-proof` require an unambiguous
+  stream. If the same stream id appears under multiple tenants and `--tenant`
+  is omitted, they exit non-zero without output. `audit explain` fails closed
+  on colliding event ids unless `--tenant` (and optionally `--stream`) narrows
+  the selection to one event. `export-proof` emits only the selected tenant's
+  event hashes and names the tenant explicitly.
+- `verify_stream` rejects mixed-tenant input when no tenant selector is given
+  (`AuditError::AmbiguousTenant`). Historical event hashes are never rewritten.
+- Checkpoints gain V3 (`CheckpointHeadV3 { tenant, stream_id, stream_version,
+  head_hash }`) with canonical ordering over all four fields and a new
+  `CHECKPOINT_DOMAIN_V3` digest/signature domain. `evolution::checkpoint_digest_v3`
+  and `sign_checkpoint_v3` / `verify_checkpoint_signature_v3` are additive; the
+  V2 functions and algorithms are untouched and remain the read-only legacy path.
+- Snapshot provenance gains `SNAPSHOT_DOMAIN_V3`, which length-prefixes tenant
+  and stream id before version and head hash. `audit diff` uses V3 when the
+  snapshot declares a tenant (and rejects a declared tenant mismatch with
+  `snapshot_tenant_mismatch`); legacy snapshots without tenant remain verifiable
+  only when stream selection is unambiguous.
+- Legacy V1 archives and V2 checkpoints stay read-only verifiable. A legacy
+  checkpoint/archive that names the same stream id more than once cannot
+  identify tenant ownership and returns `unsupported` /
+  `ambiguous_tenant_identity` instead of being guessed.
+- Transparency archives gain schema `agentrsi.transparency-archive.v3` with V3
+  stream heads, `TRANSPARENCY_ENTRY_DOMAIN_V3` and
+  `TRANSPARENCY_TREE_HEAD_DOMAIN_V3` for entry hashes and tree-head witness
+  signatures. A `.v2` schema is accepted only when it actually carries V3
+  heads; legacy-shaped v2 documents remain unsupported. The existing `.v1`
+  verifier and its V2 domains are unchanged.
+- Regression coverage: `verify_jsonl_groups_same_stream_id_by_tenant_and_reports_tenant`
+  (audit), `checkpoint_digest_v3_is_order_independent_for_all_permutations` and
+  `checkpoint_v3_signatures_are_domain_separated_and_bind_tenant` (evolution),
+  `v3_archive_is_tenant_bound_and_order_independent` and
+  `legacy_v2_archive_with_ambiguous_tenant_identity_is_unsupported`
+  (transparency), `p04_tenant_audit_identity` (CLI), and same-event-id tenant
+  probes in memory, SQLite and PostgreSQL store suites.
+- Binding contract version bumped to `adr-011-p0.4-tenant-audit-v4` because
+  the verify_jsonl report JSON now carries `tenant` (and diff output carries
+  the selected tenant).

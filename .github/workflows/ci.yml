@@ -44,7 +44,7 @@ jobs:
         run: |
           cargo test -p agentrsi-conformance --test p0_command_receipt --test p0_governance_parity --test p0_audit_fail_closed --test p0_tenant_isolation
           cargo test -p agentrsi-conformance --test p1_signed_evidence --test p1_audit_coverage --test p1_transparency_archive
-          cargo test -p agentrsi-cli --test p0_cli_fail_closed --test p1_cli_signed_evidence --test p1_cli_transparency
+          cargo test -p agentrsi-cli --test p0_cli_fail_closed --test p04_tenant_audit_identity --test p1_cli_signed_evidence --test p1_cli_transparency
           cargo test -p agentrsi-transparency
       - name: Golden vectors and corpus
         run: cargo test -p agentrsi-conformance

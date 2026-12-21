@@ -378,6 +378,171 @@ pub fn verify_checkpoint_signature(
     .map_err(|_| EvolutionError::Approval("checkpoint witness signature invalid".into()))
 }
 
+/// Canonical V3 checkpoint stream head. The tenant is part of the stream
+/// identity: `(tenant, stream_id)` names one stream even when two tenants
+/// reuse the same stream id.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct CheckpointHeadV3 {
+    pub tenant: String,
+    pub stream_id: String,
+    pub stream_version: u64,
+    pub head_hash: Hash256,
+}
+
+/// Parse V3 checkpoint stream heads from their JSON array. Both the canonical
+/// object form and the compact `[tenant, stream_id, version, head_hash]` form
+/// are accepted; every element must carry a non-empty tenant and stream id.
+pub fn parse_checkpoint_heads_v3(
+    value: &serde_json::Value,
+) -> Result<Vec<CheckpointHeadV3>, String> {
+    let items = value
+        .as_array()
+        .ok_or_else(|| "stream_heads must be an array".to_string())?;
+    let mut heads = Vec::with_capacity(items.len());
+    for (position, item) in items.iter().enumerate() {
+        let head = match item {
+            serde_json::Value::Object(_) => {
+                serde_json::from_value::<CheckpointHeadV3>(item.clone()).map_err(|e| {
+                    format!("stream_heads[{position}] is not a V3 checkpoint head: {e}")
+                })?
+            }
+            serde_json::Value::Array(parts) if parts.len() == 4 => {
+                let tenant = parts[0]
+                    .as_str()
+                    .ok_or_else(|| format!("stream_heads[{position}][0] tenant must be a string"))?;
+                let stream_id = parts[1]
+                    .as_str()
+                    .ok_or_else(|| format!("stream_heads[{position}][1] stream_id must be a string"))?;
+                let stream_version = parts[2]
+                    .as_u64()
+                    .ok_or_else(|| format!("stream_heads[{position}][2] stream_version must be a u64"))?;
+                let head_hash = Hash256::from_hex(
+                    parts[3]
+                        .as_str()
+                        .ok_or_else(|| format!("stream_heads[{position}][3] head_hash must be hex"))?,
+                )
+                .map_err(|e| format!("stream_heads[{position}][3] head_hash invalid: {e}"))?;
+                CheckpointHeadV3 {
+                    tenant: tenant.to_string(),
+                    stream_id: stream_id.to_string(),
+                    stream_version,
+                    head_hash,
+                }
+            }
+            _ => {
+                return Err(format!(
+                    "stream_heads[{position}] must be an object or [tenant, stream_id, version, head_hash]"
+                ))
+            }
+        };
+        if head.tenant.trim().is_empty() {
+            return Err(format!("stream_heads[{position}] has empty tenant"));
+        }
+        if head.stream_id.trim().is_empty() {
+            return Err(format!("stream_heads[{position}] has empty stream_id"));
+        }
+        heads.push(head);
+    }
+    Ok(heads)
+}
+
+/// V3 checkpoint commitment over the complete stream identity. Heads are
+/// ordered by `(tenant, stream_id, stream_version, head_hash)` before hashing,
+/// so the digest is independent of input order and cannot collapse two
+/// tenants that happen to have the same stream id and version.
+pub fn checkpoint_digest_v3(heads: &[CheckpointHeadV3]) -> Result<Hash256, EvolutionError> {
+    if heads.is_empty() {
+        return Err(EvolutionError::Constitution(
+            "checkpoint stream_heads must not be empty".into(),
+        ));
+    }
+    for head in heads {
+        if head.tenant.trim().is_empty() {
+            return Err(EvolutionError::Constitution(
+                "checkpoint stream head tenant must not be empty".into(),
+            ));
+        }
+        if head.stream_id.trim().is_empty() {
+            return Err(EvolutionError::Constitution(
+                "checkpoint stream head stream_id must not be empty".into(),
+            ));
+        }
+    }
+    let mut sorted: Vec<&CheckpointHeadV3> = heads.iter().collect();
+    sorted.sort_by(|a, b| {
+        a.tenant
+            .cmp(&b.tenant)
+            .then(a.stream_id.cmp(&b.stream_id))
+            .then(a.stream_version.cmp(&b.stream_version))
+            .then(a.head_hash.cmp(&b.head_hash))
+    });
+    for pair in sorted.windows(2) {
+        if pair[0].tenant == pair[1].tenant && pair[0].stream_id == pair[1].stream_id {
+            return Err(EvolutionError::Constitution(format!(
+                "duplicate checkpoint stream identity: tenant {} stream {}",
+                pair[0].tenant, pair[0].stream_id
+            )));
+        }
+    }
+    let value = serde_json::json!(sorted
+        .iter()
+        .map(|head| serde_json::json!({
+            "tenant": head.tenant,
+            "stream_id": head.stream_id,
+            "stream_version": head.stream_version,
+            "head_hash": head.head_hash.to_hex(),
+        }))
+        .collect::<Vec<_>>());
+    let bytes = to_canonical(&value)
+        .map_err(|e| EvolutionError::Constitution(e.to_string()))?
+        .encode();
+    let mut domain = Vec::new();
+    domain.extend_from_slice(agentrsi_codec::CHECKPOINT_DOMAIN_V3);
+    domain.extend_from_slice(bytes.as_bytes());
+    Ok(sha256(&domain))
+}
+
+/// Domain-separated witness message for a V3 checkpoint. Uses
+/// `CHECKPOINT_DOMAIN_V3` so a V2 signature can never verify as V3 (or the
+/// reverse).
+pub fn checkpoint_signing_message_v3(checkpoint_id: &str, digest: Hash256) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(agentrsi_codec::CHECKPOINT_DOMAIN_V3);
+    out.extend_from_slice(checkpoint_id.as_bytes());
+    out.push(0);
+    out.extend_from_slice(digest.as_bytes());
+    out
+}
+
+pub fn sign_checkpoint_v3(
+    checkpoint_id: &str,
+    digest: Hash256,
+    key: &ed25519_dalek::SigningKey,
+    signer: ActorId,
+    key_version: u32,
+) -> EventSignature {
+    let signature = key.sign(&checkpoint_signing_message_v3(checkpoint_id, digest));
+    EventSignature {
+        signer,
+        key_version,
+        signature_hex: agentrsi_crypto::signature_hex(&signature),
+    }
+}
+
+pub fn verify_checkpoint_signature_v3(
+    key: &VerifyingKey,
+    checkpoint_id: &str,
+    digest: Hash256,
+    signature: &EventSignature,
+) -> Result<(), EvolutionError> {
+    let bytes = hex_decode_64(&signature.signature_hex)?;
+    key.verify(
+        &checkpoint_signing_message_v3(checkpoint_id, digest),
+        &Signature::from_bytes(&bytes),
+    )
+    .map_err(|_| EvolutionError::Approval("checkpoint witness signature invalid".into()))
+}
+
 /// Domain-separated snapshot provenance message. Length-prefixes the stream
 /// id so no two (stream_id, version, head) triples share an encoding.
 pub fn snapshot_signing_message(
@@ -425,6 +590,64 @@ pub fn verify_snapshot_signature(
     let bytes = hex_decode_64(&signature.signature_hex)?;
     key.verify(
         &snapshot_signing_message(stream_id, stream_version, head_hash),
+        &Signature::from_bytes(&bytes),
+    )
+    .map_err(|_| EvolutionError::Approval("snapshot provenance signature invalid".into()))
+}
+
+/// V3 snapshot message: tenant is length-prefixed alongside the stream id, so
+/// no two `(tenant, stream_id, version, head)` tuples share an encoding and a
+/// snapshot from one tenant never authenticates another tenant's stream.
+pub fn snapshot_signing_message_v3(
+    tenant: &str,
+    stream_id: &str,
+    stream_version: u64,
+    head_hash: Hash256,
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(agentrsi_codec::SNAPSHOT_DOMAIN_V3);
+    out.extend_from_slice(&(tenant.len() as u64).to_be_bytes());
+    out.extend_from_slice(tenant.as_bytes());
+    out.extend_from_slice(&(stream_id.len() as u64).to_be_bytes());
+    out.extend_from_slice(stream_id.as_bytes());
+    out.extend_from_slice(&stream_version.to_be_bytes());
+    out.extend_from_slice(head_hash.as_bytes());
+    out
+}
+
+pub fn sign_snapshot_v3(
+    tenant: &str,
+    stream_id: &str,
+    stream_version: u64,
+    head_hash: Hash256,
+    key: &ed25519_dalek::SigningKey,
+    signer: ActorId,
+    key_version: u32,
+) -> EventSignature {
+    let signature = key.sign(&snapshot_signing_message_v3(
+        tenant,
+        stream_id,
+        stream_version,
+        head_hash,
+    ));
+    EventSignature {
+        signer,
+        key_version,
+        signature_hex: agentrsi_crypto::signature_hex(&signature),
+    }
+}
+
+pub fn verify_snapshot_signature_v3(
+    key: &VerifyingKey,
+    tenant: &str,
+    stream_id: &str,
+    stream_version: u64,
+    head_hash: Hash256,
+    signature: &EventSignature,
+) -> Result<(), EvolutionError> {
+    let bytes = hex_decode_64(&signature.signature_hex)?;
+    key.verify(
+        &snapshot_signing_message_v3(tenant, stream_id, stream_version, head_hash),
         &Signature::from_bytes(&bytes),
     )
     .map_err(|_| EvolutionError::Approval("snapshot provenance signature invalid".into()))
@@ -479,6 +702,83 @@ mod tests {
             checkpoint_digest(&[a.clone(), b.clone()]).unwrap(),
             checkpoint_digest(&[b, a]).unwrap()
         );
+    }
+
+    fn v3_head(tenant: &str, stream: &str, version: u64, seed: u8) -> CheckpointHeadV3 {
+        CheckpointHeadV3 {
+            tenant: tenant.to_string(),
+            stream_id: stream.to_string(),
+            stream_version: version,
+            head_hash: Hash256::from_bytes([seed; 32]),
+        }
+    }
+
+    #[test]
+    fn checkpoint_digest_v3_is_order_independent_for_all_permutations() {
+        let heads = vec![
+            v3_head("tenant-a", "task:shared", 1, 1),
+            v3_head("tenant-b", "task:shared", 1, 2),
+            v3_head("tenant-c", "task:shared", 2, 3),
+        ];
+        let expected = checkpoint_digest_v3(&heads).unwrap();
+        for order in [
+            [0usize, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            let permuted: Vec<CheckpointHeadV3> = order.iter().map(|i| heads[*i].clone()).collect();
+            assert_eq!(checkpoint_digest_v3(&permuted).unwrap(), expected);
+        }
+        // Same stream id and version under another tenant is a distinct
+        // identity, so the digest must change when only the tenant changes.
+        let mut changed = heads.clone();
+        changed[0].tenant = "tenant-z".into();
+        assert_ne!(checkpoint_digest_v3(&changed).unwrap(), expected);
+        // Duplicate identities are rejected rather than silently collapsed.
+        let mut duplicate = heads.clone();
+        duplicate[1].tenant = "tenant-a".into();
+        duplicate[1].stream_id = "task:shared".into();
+        assert!(checkpoint_digest_v3(&duplicate).is_err());
+    }
+
+    #[test]
+    fn checkpoint_v3_signatures_are_domain_separated_and_bind_tenant() {
+        let key = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
+        let signer = ActorId::from_verified("did:key:witness");
+        let heads = vec![v3_head("tenant-a", "task:shared", 1, 1)];
+        let digest = checkpoint_digest_v3(&heads).unwrap();
+        let signature = sign_checkpoint_v3("cp-v3", digest, &key, signer.clone(), 1);
+        assert!(
+            verify_checkpoint_signature_v3(&key.verifying_key(), "cp-v3", digest, &signature)
+                .is_ok()
+        );
+        // A V2 verifier and a V2 signature must not authenticate a V3
+        // checkpoint (and the V3 signature must not pass as V2).
+        assert!(
+            verify_checkpoint_signature(&key.verifying_key(), "cp-v3", digest, &signature).is_err()
+        );
+        let v2_signature = sign_checkpoint("cp-v3", digest, &key, signer, 1);
+        assert!(verify_checkpoint_signature_v3(
+            &key.verifying_key(),
+            "cp-v3",
+            digest,
+            &v2_signature
+        )
+        .is_err());
+        let mut changed = heads;
+        changed[0].tenant = "tenant-b".into();
+        let changed_digest = checkpoint_digest_v3(&changed).unwrap();
+        assert_ne!(changed_digest, digest);
+        assert!(verify_checkpoint_signature_v3(
+            &key.verifying_key(),
+            "cp-v3",
+            changed_digest,
+            &signature
+        )
+        .is_err());
     }
 
     #[test]

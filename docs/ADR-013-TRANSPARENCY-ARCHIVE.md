@@ -108,6 +108,32 @@ and `consistency` carries the verified growth proof plus prior tree head
 signature counts. A valid archive is a prerequisite: evidence checks do not run
 against a non-pass archive.
 
++### Tenant-bound V3 archives (P0.4)
+
+Two tenants may reuse the same `stream_id`, so a checkpoint stream head now
+carries the complete identity:
+
+```json
+{"tenant": "tenant-a", "stream_id": "task:shared",
+ "stream_version": 1, "head_hash": "<hex>"}
+```
+
+- `agentrsi.transparency-archive.v3` (also accepted as `.v2` only when the
+  document actually has V3 heads) stores these objects in each entry's
+  `stream_heads`. The `.v1` schema remains read-only verifiable with its
+  original V2 domains.
+- The checkpoint digest is `evolution::checkpoint_digest_v3`, ordered by
+  `(tenant, stream_id, stream_version, head_hash)` and hashed under
+  `AgentRSI/checkpoint/v3\0`; duplicate `(tenant, stream_id)` identities are
+  rejected. Checkpoint witness signatures use `CHECKPOINT_DOMAIN_V3`.
+- Entry hashes use `AgentRSI/transparency-entry/v3\0`; tree-head witness
+  signatures use `AgentRSI/transparency-tree-head/v3\0`. Changing only a
+  tenant field changes the digest and invalidates the old checkpoint
+  signature, entry hash, tree head and inclusion proof.
+- Legacy V1/V2 checkpoints or archives that repeat a `stream_id` without
+  tenant identity cannot be interpreted without guessing; verification reports
+  `unsupported` with `ambiguous_tenant_identity`.
+
 ## Residual risks
 
 - The archive file and witness keys in the drill use public, non-secret test

@@ -174,6 +174,67 @@ fn ar_ten_04_sqlite_rejects_foreign_tenant_append_and_isolates_reads() {
 }
 
 #[test]
+fn ar_ten_07_sqlite_same_event_id_is_tenant_scoped() {
+    let store = SqliteEventStore::in_memory().unwrap();
+    let stream = StreamId::task("sqlite-same-event-id");
+    let event_a = event_for_tenant(
+        "tenant-a",
+        &stream,
+        1,
+        "cmd-a-create",
+        created_payload("owned by A"),
+        None,
+        "evt-collision-1",
+    );
+    let event_b = event_for_tenant(
+        "tenant-b",
+        &stream,
+        1,
+        "cmd-b-create",
+        created_payload("owned by B"),
+        None,
+        "evt-collision-1",
+    );
+    assert_eq!(event_a.content.event_id, event_b.content.event_id);
+    assert_ne!(event_a.hash, event_b.hash);
+    store
+        .append(accepted_request(
+            &stream,
+            "tenant-a",
+            "planner",
+            "cmd-a-create",
+            0,
+            vec![event_a.clone()],
+        ))
+        .unwrap();
+    let mut req_b = accepted_request(
+        &stream,
+        "tenant-b",
+        "planner",
+        "cmd-b-create",
+        0,
+        vec![event_b.clone()],
+    );
+    req_b.request_hash = Hash256::from_bytes([14; 32]);
+    store.append(req_b).unwrap();
+    let tenant_a = TenantId::from_verified("tenant-a");
+    let tenant_b = TenantId::from_verified("tenant-b");
+    let events_a = store
+        .read_stream(&tenant_a, &stream, StreamVersion::ZERO, 10)
+        .unwrap();
+    let events_b = store
+        .read_stream(&tenant_b, &stream, StreamVersion::ZERO, 10)
+        .unwrap();
+    assert_eq!(events_a, vec![event_a]);
+    assert_eq!(events_b, vec![event_b]);
+    assert_eq!(events_a[0].content.event_id, events_b[0].content.event_id);
+    assert_ne!(
+        store.head(&tenant_a, &stream).unwrap().unwrap().head_hash,
+        store.head(&tenant_b, &stream).unwrap().unwrap().head_hash
+    );
+}
+
+#[test]
 fn ar_ten_05_sqlite_same_command_id_rejection_audits_are_tenant_scoped() {
     let store = SqliteEventStore::in_memory().unwrap();
     let stream_a = StreamId::task("sqlite-a");
