@@ -20,7 +20,7 @@ thiserror = "2"
 postgres-integration = []
 
 [dev-dependencies]
-agentrsi-store-sqlite = { path = "../agentrsi-store-sqlite" }
+agentrsi-store-sqlite = { version = "0.1.0", path = "../agentrsi-store-sqlite" }
 
 [[test]]
 name = "pg_atomicity"
