@@ -1,7 +1,9 @@
 #![forbid(unsafe_code)]
 //! Read models rebuilt from event streams. Projections are never authoritative.
 
+mod task_transitions;
 use agentrsi_types::{EventEnvelope, EventPayload, Hash256, StreamId, StreamVersion};
+use task_transitions::{close_outcome_allowed, transition_allowed};
 use thiserror::Error;
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -17,26 +19,6 @@ pub enum ProjectionError {
     },
     #[error("projection error: {0}")]
     Other(String),
-}
-
-fn transition_allowed(from: &str, to: &str) -> bool {
-    matches!(
-        (from, to),
-        ("open", "assigned" | "in_progress")
-            | ("assigned", "in_progress")
-            | ("in_progress", "in_progress" | "submitted")
-            | ("submitted", "validated" | "rejected")
-            | ("rejected", "in_progress")
-    )
-}
-
-fn close_outcome_allowed(from: &str, outcome: &str) -> bool {
-    match outcome {
-        "accepted" | "completed" => from == "validated",
-        "rejected" => from == "rejected",
-        "cancelled" => from != "closed",
-        _ => false,
-    }
 }
 
 pub trait Projection {
@@ -169,14 +151,4 @@ pub struct TrustProjection {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use agentrsi_types::StreamId;
-
-    #[test]
-    fn task_projection_rebuilds_from_empty() {
-        let projection = TaskProjection::from_events(&[], &StreamId::task("t1")).unwrap();
-        assert_eq!(projection.status, "");
-        assert_eq!(projection.version, StreamVersion::ZERO);
-    }
-}
+mod tests;

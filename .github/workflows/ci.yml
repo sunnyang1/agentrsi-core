@@ -35,9 +35,9 @@ jobs:
           cargo fmt --manifest-path crates/agentrsi-store-postgres/Cargo.toml -- --check
       - name: Clippy (workspace + standalone SQLite/PostgreSQL crates)
         run: |
-          cargo clippy --workspace --all-targets -- -D warnings
-          cargo clippy --manifest-path crates/agentrsi-store-sqlite/Cargo.toml --all-targets -- -D warnings
-          cargo clippy --manifest-path crates/agentrsi-store-postgres/Cargo.toml --all-targets --features postgres-integration -- -D warnings
+          cargo clippy --workspace --all-targets -- -D warnings -D clippy::dbg_macro -D clippy::todo -D clippy::unimplemented
+          cargo clippy --manifest-path crates/agentrsi-store-sqlite/Cargo.toml --all-targets -- -D warnings -D clippy::dbg_macro -D clippy::todo -D clippy::unimplemented
+          cargo clippy --manifest-path crates/agentrsi-store-postgres/Cargo.toml --all-targets --features postgres-integration -- -D warnings -D clippy::dbg_macro -D clippy::todo -D clippy::unimplemented
       - name: Test (all crates, includes P0/P1 receipt/governance/audit/CLI suites)
         run: cargo test --workspace --all-targets
       - name: P0/P1 adversarial suites (explicit)

@@ -12,6 +12,14 @@
 
 ---
 
+## Current kernel status (2026-12-21)
+
+**P2.0 is complete.** The Python binding contract is `adr-011-p2.0-migration-v8`. PostgreSQL uses schema version **3**. Earlier milestone entries below preserve the versions tested at the time.
+
+- The [migration drill](evidence/MIGRATION_DRILL.md) verifies a whole-store SQLite to PostgreSQL copy with a quiescent source, digest comparison, retry and rollback. [CI run #21](https://github.com/sunnyang1/agentrsi-core/actions/runs/50729019481) passed at `6a58ec6`.
+- [PostgreSQL operations](docs/RUNBOOKS.md) and the [threat model](docs/THREAT_MODEL.md) document the remaining deployment work. P2.1 pre-production validation is deferred while FIDES evaluates code selection, repair outcomes and independent review.
+- Kernel tests cover persistence, replay and audit behavior. Repair success is measured separately in FIDES.
+
 ## The Idea: Origin, Reasoning, Evolution, Landing
 
 This section is the story of the project — where the idea came from, how it was reasoned through from first principles, how the design changed once it met the Python oracle, and what actually landed.
@@ -404,9 +412,6 @@ All three are now fixed at the audit/CLI/checkpoint layer:
    18 PostgreSQL / 1 live Python PostgreSQL session smoke / 99 Python
    (7 skipped); shadow zero divergence; fmt and clippy pass.
 6. **Still open at this milestone (closed in 4.13).** SQLite→PostgreSQL replay
-   migration.
-
-+6. **Still open at this milestone (closed in 4.13).** SQLite→PostgreSQL replay
    migration.
 
 #### 4.13 P2.0 complete: SQLite→PostgreSQL replay migration (2026-12-21)
