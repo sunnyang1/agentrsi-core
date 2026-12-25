@@ -1,24 +1,22 @@
 # agentrsi-core
 
-**The AgentRSI Authoritative Rust Kernel** — a deterministic, event-sourced, replayable and independently auditable kernel for AgentRSI governance, evolution and execution.
+The Rust kernel for [AgentRSI / FIDES](https://github.com/sunnyang1/agentRSI) validates commands, records events and rebuilds state from history. The Python framework runs model calls, code repair experiments and independent behavior checks. The [PyO3 binding](crates/agentrsi-py/src/lib.rs) connects them.
 
-- Version: `0.1.0`
-- License: MIT
-- Repository: <https://github.com/sunnyang1/agentrsi-core>
-- Language: Rust 2021 (MSRV 1.89); Python 3.9+ via an optional PyO3 migration binding (`abi3-py39`)
-- Scope: the authoritative kernel only. LLM calls, experiments, RealFix / SWE-bench evaluation, embeddings, RDF/OWL and sandboxes remain in Python.
+[Quick start](#quick-start) · [Architecture](#architecture-as-landed) · [Migration drill](evidence/MIGRATION_DRILL.md) · [Operations](docs/RUNBOOKS.md) · [CI](https://github.com/sunnyang1/agentrsi-core/actions/workflows/ci.yml)
 
-> **One-sentence architecture:** Rust decides *what happened, whether it is allowed, how to replay and how to verify*; Python decides *what candidates to propose, how experiments run and how external capabilities plug in*.
+## Current kernel status · 2026-12-25
 
----
+| Interface | Current version |
+|---|---|
+| Kernel | `0.1.0` · Rust 2021 · minimum Rust 1.89 · MIT |
+| Python binding | `adr-011-p2.0-migration-v8` · `abi3-py39` · [Python adapter](https://github.com/sunnyang1/agentRSI/blob/main/adl_lite/kernel_authority.py) |
+| Persistence | SQLite and PostgreSQL schema version 3 |
 
-## Current kernel status (2026-12-21)
+**P2.0 migration is complete.** The [migration drill](evidence/MIGRATION_DRILL.md) covers a quiescent SQLite source, a PostgreSQL destination, digest verification, retry and rollback. P2.1 pre-production validation remains open. Consult the [runbooks](docs/RUNBOOKS.md) and [threat model](docs/THREAT_MODEL.md) before planning a deployment.
 
-**P2.0 is complete.** The Python binding contract is `adr-011-p2.0-migration-v8`. PostgreSQL uses schema version **3**. Earlier milestone entries below preserve the versions tested at the time.
+The latest refactor separates [stream replay and version checks](crates/agentrsi-engine/src/stream_replay.rs) from command handling and isolates [task transition rules](crates/agentrsi-projections/src/task_transitions.rs) in the projection layer. CI also rejects `dbg!`, `todo!` and `unimplemented!` in the checked targets. The binding contract is unchanged.
 
-- The [migration drill](evidence/MIGRATION_DRILL.md) verifies a whole-store SQLite to PostgreSQL copy with a quiescent source, digest comparison, retry and rollback. [CI run #21](https://github.com/sunnyang1/agentrsi-core/actions/runs/50729019481) passed at `6a58ec6`.
-- [PostgreSQL operations](docs/RUNBOOKS.md) and the [threat model](docs/THREAT_MODEL.md) document the remaining deployment work. P2.1 pre-production validation is deferred while FIDES evaluates code selection, repair outcomes and independent review.
-- Kernel tests cover persistence, replay and audit behavior. Repair success is measured separately in FIDES.
+**Where to look for results.** Kernel tests cover state transitions, persistence, replay and audit. [FIDES](https://github.com/sunnyang1/agentRSI) reports whether a proposed software change passed its independent behavior checks and how much work it took. The milestone history below retains the versions in use at each stage.
 
 ## The Idea: Origin, Reasoning, Evolution, Landing
 
@@ -464,7 +462,7 @@ All three are now fixed at the audit/CLI/checkpoint layer:
 └───────────────────────────┬──────────────────────────────────┘
                             │ EventStore trait / SnapshotStore
 ┌───────────────────────────▼──────────────────────────────────┐
-│ Persistence: InMemoryEventStore · SQLite (standalone crate)  │
+│ Persistence: InMemoryEventStore · SQLite · PostgreSQL        │
 │ streams, events, commands, audit, outbox, snapshots          │
 └───────────────────────────┬──────────────────────────────────┘
                             │ independent read
@@ -473,7 +471,7 @@ All three are now fixed at the audit/CLI/checkpoint layer:
 └──────────────────────────────────────────────────────────────┘
 ```
 
-### Crate map (16 crates, ~14.9k lines of Rust in `src/`)
+### Crate map (16 workspace members and the separate SQLite crate)
 
 | Crate | Role | Notes |
 |---|---|---|
@@ -486,7 +484,7 @@ All three are now fixed at the audit/CLI/checkpoint layer:
 | `agentrsi-attestation` | EXECUTE / ATTEST / CHALLENGE, execution receipts, phase checks | Receipts bind input/output commitments, governance anchor and attestation root |
 | `agentrsi-store` | `EventStore` trait + in-memory store | Atomic append, command idempotency, OCC, no partial chain on failure |
 | `agentrsi-store-sqlite` | SQLite persistence (7 tables) | Standalone workspace (needs a C compiler); `rusqlite 0.41.1` / SQLite 3.54.1 bundled |
-| `agentrsi-store-postgres` | PostgreSQL persistence (10 tables) + RLS + multi-instance advisory locks | Standalone workspace (`postgres 0.19.15`, `NoTls`); schema v2 explicit install, `agentrsi_app` role, 15 integration tests (ADR-014) |
+| `agentrsi-store-postgres` | PostgreSQL persistence, row-level security and advisory locks | Workspace member, schema v3, opt-in integration tests |
 | `agentrsi-runtime` | `EnvelopeFactory`, command execution, Saga, Outbox consumption, quotas, `KernelService` | Sync boundary; tenant assertions; idempotent consumer |
 | `agentrsi-projections` | Rebuildable read models (e.g. task projection) | Never authoritative |
 | `agentrsi-audit` | L1 structure, L2 hash, L3 signature, L4 semantics, L6 projection consistency | Report statuses: `pass` / `fail` / `missing_evidence` / `unsupported` |
@@ -513,9 +511,18 @@ types → codec → crypto → engine → governance / evolution / attestation
 
 ### Build and test (portable)
 
+The conformance tests use the Python reference implementation. For a fresh setup, use a Python virtual environment and place the two checkouts side by side. If both repositories are already present, start the build in `agentrsi-core/`.
+
+```bash
+git clone https://github.com/sunnyang1/agentRSI.git FIDES
+git clone https://github.com/sunnyang1/agentrsi-core.git
+python -m pip install -e "./FIDES[dev]"
+cd agentrsi-core
+```
+
 ```bash
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy --workspace --all-targets -- -D warnings -D clippy::dbg_macro -D clippy::todo -D clippy::unimplemented
 cargo test --workspace --all-targets
 cargo build -p agentrsi-cli
 cargo build -p agentrsi-py
@@ -553,17 +560,17 @@ cargo +stable-x86_64-pc-windows-gnu test --manifest-path crates/agentrsi-store-s
 # baseline: snapshot_roundtrip / sqlite_append_is_idempotent_and_atomic / sqlite_detects_version_conflict
 ```
 
-### PostgreSQL store crate (separate workspace)
+### PostgreSQL store crate (workspace member)
 
-`agentrsi-store-postgres` is also excluded from the main workspace (sync `postgres` client, `NoTls`). It requires a live PostgreSQL server and fails loudly (not skip) when `AGENTRSI_POSTGRES_TEST_URL` is unset:
+The [PostgreSQL crate](crates/agentrsi-store-postgres/Cargo.toml) builds with the workspace. The default workspace test command does not need a database. To run the integration suite, point `AGENTRSI_POSTGRES_TEST_URL` at a disposable test database and enable the `postgres-integration` feature.
 
 ```bash
+# Example for an isolated local PostgreSQL test service
 export AGENTRSI_POSTGRES_TEST_URL='postgresql://postgres@127.0.0.1:5432/postgres'
-cargo test --manifest-path crates/agentrsi-store-postgres/Cargo.toml
-# pg_store_contract 4 + pg_atomicity 4 + pg_rls 4 + pg_faults 3 = 15 passed
+cargo test -p agentrsi-store-postgres --features postgres-integration
 ```
 
-Schema installation, roles/RLS, multi-instance locking and residual risks are in `docs/ADR-014-POSTGRES-MULTI-INSTANCE-RLS.md`; runbook in `docs/RUNBOOKS.md` §6. CI runs this suite in the `postgres-store` job against a `postgres:16` service container.
+The [CI workflow](.github/workflows/ci.yml) runs the suite against PostgreSQL 16. The [operations guide](docs/RUNBOOKS.md) covers schema installation, roles and row-level security.
 
 ### Supply chain: SBOM, dependency policy and release manifest signing
 
@@ -764,12 +771,12 @@ Formal mapping (Coq / TLA⁺ theorems ↔ Rust tests) lives in `schemas/FORMAL-M
 
 1. Check out this repo and the `sunnyang1/agentRSI` Python oracle into `FIDES/`.
 2. Install the oracle editable with pytest.
-3. `cargo fmt --check`, `cargo clippy --all-targets -D warnings`, `cargo test --workspace --all-targets`, plus the explicit P0/P1 suites (`p0_command_receipt`, `p0_governance_parity`, `p0_audit_fail_closed`, `p0_tenant_isolation`, `p0_cli_fail_closed`, `p1_signed_evidence`, `p1_audit_coverage`, `p1_cli_signed_evidence`), conformance tests.
+3. `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace --all-targets`, plus the explicit P0/P1 suites (`p0_command_receipt`, `p0_governance_parity`, `p0_audit_fail_closed`, `p0_tenant_isolation`, `p0_cli_fail_closed`, `p1_signed_evidence`, `p1_audit_coverage`, `p1_cli_signed_evidence`), conformance tests.
 4. Build `agentrsi-py`, build a maturin wheel, install it offline and import it.
 5. Run the 8 Python test files through the binding (including `test_kernel_adversarial.py` and its P1 signing/production/fault cases).
 6. Regenerate/verify shadow report, signed `KernelSession` evidence (`golden/generate_kernel_evidence.py` + `sign_runbook_snapshot`), the signed checkpoint (`sign_runbook_checkpoint` example), assert the regenerated evidence has no git diff, and compare the cross-platform digest.
 7. Smoke-test every audit runbook command, including signed full-mode verify/replay/diff with the keyring, `hash_only` metadata checks, expected non-zero `missing_evidence` paths (full verify/diff without keyring, hash_only without policy, unsigned snapshot provenance, empty/malformed input, mixed valid+malformed verify never printing `pass`, reordered `audit diff` failing with `consistent:false`, checkpoint without keyring).
-8. Test the standalone SQLite crate (`p0_store_contract`, `p0_atomicity`, `p0_tenant_isolation` including legacy v1 migration, `p1_fault_semantics`, plus baseline), check `fmt`/`clippy -D warnings` for the SQLite and PostgreSQL standalone manifests, and build the workspace in release mode.
+8. Test the standalone SQLite crate (`p0_store_contract`, `p0_atomicity`, `p0_tenant_isolation` including legacy v1 migration, `p1_fault_semantics`, plus baseline), check `fmt`/`clippy -D warnings` for the SQLite and PostgreSQL manifests, and build the workspace in release mode.
 9. A separate `postgres-store` job starts a `postgres:16` service (`trust` auth, health check) and runs the full PostgreSQL crate suite (`pg_store_contract`, `pg_atomicity`, `pg_rls`, `pg_faults`) with `AGENTRSI_POSTGRES_TEST_URL`.
 10. A separate `supply-chain` job checks SBOM reproducibility (`golden/generate_sbom.py --check`), fetches locked crates, runs `golden/check_licenses.py`, runs cargo-deny `licenses bans sources advisories` on all three manifests, runs `cargo test -p agentrsi-crypto --test release_manifest`, regenerates the deterministic signing drill and asserts `git diff --exit-code` on the SBOM and drill evidence.
 11. A separate `corpus-reproducibility` job regenerates the corpus and asserts no git diff.
